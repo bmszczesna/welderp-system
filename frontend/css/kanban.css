@@ -299,6 +299,37 @@ body {
 .quality .order-card { border-left-color: var(--quality); }
 .done .order-card { border-left-color: var(--done); }
 
+.board .order-card.close-deadline {
+    border: 2px solid #f59e0b;
+    background: #fffaf0;
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.28);
+}
+
+.deadline-badge {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 2;
+    border: 1px solid;
+    border-radius: 20px;
+    padding: 4px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.deadline-badge-near {
+    background: #fef3c7;
+    color: #92400e;
+    border-color: #fcd34d;
+}
+
+.deadline-badge-overdue {
+    background: #fee2e2;
+    color: #b91c1c;
+    border-color: #fecaca;
+}
+
 .alerts-subtitle {
     margin: 6px 0 0;
     color: var(--muted);
@@ -338,6 +369,9 @@ body {
 
 .queue-count { color: #b45309; }
 .deadline-count { color: #b91c1c; }
+.urgent-count { color: #c2410c; }
+.material-count { color: #a16207; }
+.correction-count { color: #b91c1c; }
 
 .alerts-updated {
     margin-left: auto;
@@ -385,6 +419,9 @@ body {
 
 .alert-card.queue { border-left-color: var(--progress); }
 .alert-card.deadline { border-left-color: #ef4444; }
+.alert-card.urgent { border-left-color: #f97316; }
+.alert-card.material { border-left-color: #eab308; }
+.alert-card.correction { border-left-color: #dc2626; }
 
 .alert-card-heading,
 .alert-card-footer {
@@ -408,6 +445,21 @@ body {
 }
 
 .alert-type-badge.deadline {
+    color: #991b1b;
+    background: #fee2e2;
+}
+
+.alert-type-badge.urgent {
+    color: #9a3412;
+    background: #ffedd5;
+}
+
+.alert-type-badge.material {
+    color: #854d0e;
+    background: #fef9c3;
+}
+
+.alert-type-badge.correction {
     color: #991b1b;
     background: #fee2e2;
 }

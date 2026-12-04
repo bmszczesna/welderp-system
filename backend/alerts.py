@@ -49,17 +49,56 @@ def calculate_order_alert(
                     days_count=days_count,
                 ))
 
-    deadline = _as_naive_utc(order.date_deadline)
-    if deadline is not None and deadline < reference:
-        days_count = max(0, (reference.date() - deadline.date()).days)
+    deadline = order.date_deadline
+    if deadline is not None:
+        days_until_deadline = (deadline.date() - reference.date()).days
+        if days_until_deadline < 0:
+            days_count = abs(days_until_deadline)
+            alerts.append(AlertItem(
+                order_id=order.id,
+                order_number=order.order_number,
+                client_name=order.client_name,
+                status=order.status,
+                alert_type="deadline_overdue",
+                message=f"Przekroczony termin o {days_count} dni",
+                days_count=days_count,
+            ))
+        elif days_until_deadline <= 2:
+            if days_until_deadline == 0:
+                message = "Termin przypada dzisiaj"
+            elif days_until_deadline == 1:
+                message = "Termin przypada za 1 dzień"
+            else:
+                message = f"Termin przypada za {days_until_deadline} dni"
+            alerts.append(AlertItem(
+                order_id=order.id,
+                order_number=order.order_number,
+                client_name=order.client_name,
+                status=order.status,
+                alert_type="deadline_urgent",
+                message=message,
+                days_count=days_until_deadline,
+            ))
+
+    if not order.materials_ready:
+        warnings = getattr(order, "material_warnings", [])
         alerts.append(AlertItem(
             order_id=order.id,
             order_number=order.order_number,
             client_name=order.client_name,
             status=order.status,
-            alert_type="deadline_overdue",
-            message=f"Przekroczony termin o {days_count} dni",
-            days_count=days_count,
+            alert_type="material_shortage",
+            message=" ".join(warnings) or "Zlecenie czeka na uzupełnienie materiałów.",
+        ))
+
+    if order.needs_correction:
+        alerts.append(AlertItem(
+            order_id=order.id,
+            order_number=order.order_number,
+            client_name=order.client_name,
+            status=order.status,
+            alert_type="needs_correction",
+            message="Zlecenie wymaga poprawy po kontroli jakości.",
         ))
 
     return alerts

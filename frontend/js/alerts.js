@@ -33,6 +33,12 @@
             items.filter(item => item.alert_type === 'queue_delay').length;
         document.getElementById('deadlineAlerts').textContent =
             items.filter(item => item.alert_type === 'deadline_overdue').length;
+        document.getElementById('urgentAlerts').textContent =
+            items.filter(item => item.alert_type === 'deadline_urgent').length;
+        document.getElementById('materialAlerts').textContent =
+            items.filter(item => item.alert_type === 'material_shortage').length;
+        document.getElementById('correctionAlerts').textContent =
+            items.filter(item => item.alert_type === 'needs_correction').length;
         document.getElementById('alertsUpdated').textContent =
             `Zaktualizowano: ${new Date().toLocaleTimeString('pl-PL', {hour: '2-digit', minute: '2-digit'})}`;
     }
@@ -51,25 +57,34 @@
             return;
         }
 
+        const alertLabels = {
+            queue_delay: {label: 'Opóźnienie w kolejce', className: 'queue'},
+            deadline_overdue: {label: 'Przekroczony termin', className: 'deadline'},
+            deadline_urgent: {label: 'Pilny termin', className: 'urgent'},
+            material_shortage: {label: 'Brak materiału', className: 'material'},
+            needs_correction: {label: 'Do poprawy', className: 'correction'},
+        };
+
         list.innerHTML = visibleAlerts.map(item => {
-            const isQueue = item.alert_type === 'queue_delay';
-            const typeLabel = isQueue ? 'Opóźnienie w kolejce' : 'Przekroczony termin';
-            const typeClass = isQueue ? 'queue' : 'deadline';
+            const alertType = alertLabels[item.alert_type];
             const daysLabel = item.days_count === 1 ? 'dzień' : 'dni';
+            const daysHtml = Number.isInteger(item.days_count)
+                ? `<span class="alert-days">${escapeHtml(item.days_count)} ${daysLabel}</span>`
+                : '';
 
             return `
-                <article class="order-card alert-card ${typeClass}">
+                <article class="order-card alert-card ${alertType.className}">
                     <div class="alert-card-heading">
                         <div>
                             <p class="order-number">${escapeHtml(item.order_number)}</p>
                             <p class="client">${escapeHtml(item.client_name || 'Brak nazwy klienta')}</p>
                         </div>
-                        <span class="alert-type-badge ${typeClass}">${typeLabel}</span>
+                        <span class="alert-type-badge ${alertType.className}">${alertType.label}</span>
                     </div>
                     <p class="alert-card-message">${escapeHtml(item.message)}</p>
                     <div class="alert-card-footer">
                         <span class="alert-status">${escapeHtml(statusLabels[item.status] || item.status)}</span>
-                        <span class="alert-days">${escapeHtml(item.days_count)} ${daysLabel}</span>
+                        ${daysHtml}
                     </div>
                 </article>
             `;

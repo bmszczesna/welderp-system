@@ -3,8 +3,9 @@
 Order/production validation and transactional writes live in dedicated modules.
 Database upgrades run at application startup, not during module import.
 """
+import json
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 from typing import Optional
 
@@ -504,45 +505,31 @@ def generate_order_ai_summary(
             detail="Order not found"
         )
 
-    order_data = {
-        "numer": order.order_number,
-        "klient": order.client_name,
-        "operator": order.operator,
-        "status": order.status.value if order.status else "Brak",
-        "data_otrzymania": str(order.date_received),
-        "termin": str(order.date_deadline),
-        "czesci": []
-    }
-
-    for part in order.parts:
-        order_data["czesci"].append({
-
-            "nazwa": part.part_name,
-            "operator": part.operator,
-
-            "kroki": [
-                step.step_name
-                for step in part.steps
-            ]
-        })
+    order_data = _build_order_ai_data(order, datetime.now().astimezone())
+    order_data_json = json.dumps(order_data, ensure_ascii=False, indent=2, default=str)
 
     prompt = f"""
     Jesteś ekspertem produkcji WeldERP.
 
-    Przeanalizuj poniższe zlecenie:
+    Przeanalizuj poniższe dane zlecenia w formacie JSON:
 
-    {order_data}
+    {order_data_json}
 
     Przygotuj profesjonalne podsumowanie:
 
-    1. Opis realizacji zlecenia.
-    2. Podsumowanie procesu produkcyjnego.
-    3. Możliwe ryzyka lub problemy.
-    4. Wnioski organizacyjne.
-    5. Krótką ocenę przebiegu produkcji.
+    1. Fakty o zleceniu, jego terminie i aktualnym postępie.
+    2. Wykonane i niewykonane operacje oraz zarejestrowane zużycie materiałów.
+    3. Historię statusów i decyzje kontroli jakości.
+    4. Ryzyka i zalecane działania, wyraźnie oddzielone od faktów.
 
-    Użyj HTML:
-    h2, h3, p, ul, li.
+    Zasady:
+    - Użyj daty raportu z danych JSON do oceny, czy termin minął.
+    - Data przyjęcia nie oznacza daty rozpoczęcia produkcji.
+    - Null oznacza brak zapisanej informacji; nie uzupełniaj jej domysłem.
+    - Nie wnioskuj o pracy równoległej, czasach operacji ani obciążeniu maszyn,
+      jeśli dane tego nie potwierdzają.
+    - Oddziel fakty zapisane w ERP od przypuszczeń i rekomendacji.
+    - Zwróć HTML używający wyłącznie: h2, h3, p, ul, li, strong.
     """
 
     try:
@@ -638,6 +625,79 @@ def generate_order_ai_summary(
     )
 
 
+def _build_order_ai_data(order: models.Order, generated_at: datetime) -> dict:
+    def isoformat(value):
+        return value.isoformat() if value is not None else None
+
+    def enum_value(value):
+        return value.value if value is not None else None
+
+    return {
+        "data_raportu": isoformat(generated_at),
+        "numer": order.order_number,
+        "klient": order.client_name,
+        "operator_zlecenia": order.operator,
+        "status": enum_value(order.status),
+        "data_otrzymania": isoformat(order.date_received),
+        "termin": isoformat(order.date_deadline),
+        "completed_at": isoformat(order.completed_at),
+        "status_changed_at": isoformat(order.status_changed_at),
+        "kontrola_jakosci": {
+            "zatwierdzono": order.is_approved,
+            "wymaga_poprawy": order.needs_correction,
+        },
+        "gotowosc_materialow": {
+            "gotowe": order.materials_ready,
+            "ostrzezenia": order.material_warnings,
+        },
+        "historia_statusow": [
+            {
+                "z": enum_value(event.from_status),
+                "na": enum_value(event.to_status),
+                "data": isoformat(event.occurred_at),
+                "powod": event.reason,
+            }
+            for event in order.status_events
+        ],
+        "czesci": [
+            {
+                "nazwa": part.part_name,
+                "operator": part.operator,
+                "plan_materialowy": {
+                    "material": part.planned_material_name,
+                    "ilosc_planowana": part.planned_quantity,
+                    "jednostka": part.planned_unit,
+                    "zarezerwowano": part.reserved_quantity,
+                    "pozostalo_do_wydania": part.remaining_quantity,
+                    "niedobor": part.shortage_quantity,
+                },
+                "rzeczywiste_zuzycie": {
+                    "material": part.material,
+                    "ilosc": part.material_quantity,
+                    "jednostka": part.material_unit,
+                    "zgloszono_brak": part.material_missing,
+                },
+                "operacje": [
+                    {
+                        "nazwa": step.step_name,
+                        "status": enum_value(step.status),
+                        "wykonano": step.is_completed,
+                        "data_wykonania": isoformat(step.completed_at),
+                        "wykonal": step.completed_by,
+                        "operator": step.operator,
+                        "notatki": step.production_notes,
+                        "material": step.material_used,
+                        "ilosc_materialu": step.material_quantity,
+                        "jednostka_materialu": step.material_unit,
+                    }
+                    for step in part.steps
+                ],
+            }
+            for part in order.parts
+        ],
+    }
+
+
 @app.get("/reports/archive-ai-pdf")
 def get_archive_ai_report(
 
@@ -665,25 +725,18 @@ def get_archive_ai_report(
     if date_from:
         query = query.filter(
 
-            models.Order.date_received >=
+            models.Order.completed_at >=
             datetime.fromisoformat(date_from)
         )
 
     # FILTR DAT DO
 
     if date_to:
-        end_date = datetime.fromisoformat(
-            date_to
-        ).replace(
-
-            hour=23,
-            minute=59,
-            second=59
-        )
+        end_date = datetime.fromisoformat(date_to) + timedelta(days=1)
 
         query = query.filter(
 
-            models.Order.date_received <= end_date
+            models.Order.completed_at < end_date
         )
 
     orders = query.all()
@@ -704,6 +757,8 @@ def get_archive_ai_report(
 
     completed_on_time = 0
 
+    orders_with_timing_data = 0
+
     total_steps = 0
 
     for o in orders:
@@ -718,9 +773,9 @@ def get_archive_ai_report(
 
         # terminowość
 
-        if o.date_deadline and o.date_received:
-
-            if o.date_received <= o.date_deadline:
+        if o.date_deadline and o.completed_at:
+            orders_with_timing_data += 1
+            if o.completed_at.date() <= o.date_deadline.date():
                 completed_on_time += 1
 
         # części i kroki
@@ -745,10 +800,10 @@ def get_archive_ai_report(
 
     on_time_percent = 0
 
-    if total_orders > 0:
+    if orders_with_timing_data > 0:
         on_time_percent = round(
 
-            (completed_on_time / total_orders) * 100,
+            (completed_on_time / orders_with_timing_data) * 100,
             2
         )
 
@@ -783,6 +838,12 @@ def get_archive_ai_report(
 
         "procent_terminowych":
             on_time_percent,
+
+        "liczba_zlecen_z_mierzalnym_terminem":
+            orders_with_timing_data,
+
+        "liczba_zlecen_bez_danych_o_terminowosci":
+            total_orders - orders_with_timing_data,
 
         "liczba_krokow_produkcyjnych":
             total_steps,

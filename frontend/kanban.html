@@ -93,10 +93,14 @@
             <h3 class="modal-parts-title">Części:</h3>
             <div id="modalPartsList" class="modal-parts-container"></div>
 
-            <div style="margin-top: 20px; display: flex; justify-content: flex-end; gap: 10px; padding-top: 15px; border-top: 1px solid #e5e7eb;">
+            <div style="margin-top: 20px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding-top: 15px; border-top: 1px solid #e5e7eb;">
                 <a id="btnDownloadPdf" href="#" class="btn"
                    style="background: #3b82f6; color: white; text-decoration: none; display: flex; align-items: center; gap: 5px;">Pobierz
                     kartę PDF</a>
+                <button id="btnOrderAiSummary" class="btn"
+                        style="background: #8b5cf6; color: white; border-color: #8b5cf6;"
+                        onclick="downloadOrderAIReport(currentOpenOrderId, this)">Raport AI zlecenia
+                </button>
                 <button id="btnDeleteOrder" class="btn btn-danger-soft" style="display: none;"
                         onclick="deleteOrder(currentOpenOrderId)">Usuń zlecenie
                 </button>
@@ -643,23 +647,27 @@
         }
     }
 
-    function getUrgency(order) {
-        if (
-            !order.date_deadline ||
-            order.status === "COMPLETED" ||
-            order.status === "ARCHIVED"
-        ) {
+    function getDeadlineDays(order) {
+        if (!order.date_deadline) {
             return null;
         }
 
-        const deadline = new Date(order.date_deadline.slice(0, 10) + "T00:00:00");
+        const [year, month, day] = order.date_deadline.slice(0, 10).split("-").map(Number);
+        const deadlineDay = Date.UTC(year, month - 1, day);
+        const now = new Date();
+        const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+        return Math.round((deadlineDay - today) / (1000 * 60 * 60 * 24));
+    }
 
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+    function getUrgency(order) {
+        if (order.status === "COMPLETED" || order.status === "ARCHIVED") {
+            return null;
+        }
 
-        const diffDays = Math.round(
-            (deadline - today) / (1000 * 60 * 60 * 24)
-        );
+        const diffDays = getDeadlineDays(order);
+        if (diffDays === null) {
+            return null;
+        }
 
         if (diffDays < 0) {
             return "Termin przekroczony";
@@ -681,26 +689,21 @@
         card.dataset.status = order.status;
         const hasMissingMaterial = !order.materials_ready;
         const needsCorrection = order.needs_correction && order.status !== 'COMPLETED' && order.status !== 'ARCHIVED';
+        const diffDays = getDeadlineDays(order);
+        const isActive = order.status !== 'COMPLETED' && order.status !== 'ARCHIVED';
 
-        if (order.is_approved && order.status !== 'COMPLETED' && order.status !== 'ARCHIVED') {
+        if (isActive && diffDays !== null && diffDays >= 0 && diffDays <= 2) {
+            card.classList.add('close-deadline');
+        }
+
+        if (order.is_approved && isActive) {
             card.style.border = '2px solid #10b981';
             card.style.boxShadow = '0 0 12px rgba(16, 185, 129, 0.4)';
             card.style.backgroundColor = '#ecfdf5';
-        } else if (order.date_deadline) {
-            const deadlineDate = new Date(order.date_deadline);
-            const now = new Date();
-            now.setHours(0, 0, 0, 0); // Zignoruj godziny, żeby liczyć same dni
-            const diffDays = Math.ceil((deadlineDate - now) / (1000 * 60 * 60 * 24));
-
-            if (order.status !== 'COMPLETED' && order.status !== 'ARCHIVED') {
-                if (diffDays < 0) {
-                    card.style.border = '2px solid #dc2626';
-                    card.style.boxShadow = '0 0 12px rgba(220, 38, 38, 0.7)';
-                    card.style.backgroundColor = '#fef2f2';
-                } else if (diffDays <= 2) {
-                    card.classList.add('close-deadline');
-                }
-            }
+        } else if (isActive && diffDays !== null && diffDays < 0) {
+            card.style.border = '2px solid #dc2626';
+            card.style.boxShadow = '0 0 12px rgba(220, 38, 38, 0.7)';
+            card.style.backgroundColor = '#fef2f2';
         }
 
         if (hasMissingMaterial) {
@@ -730,20 +733,7 @@
         const urgency = getUrgency(order);
 
         const urgencyHtml = urgency
-            ? `<span title="${escapeHtml(urgency)}" style="
-        position: absolute;
-        top: 10px;
-        right: 10px;
-        background: #fee2e2;
-        color: #b91c1c;
-        border: 1px solid #fecaca;
-        border-radius: 20px;
-        padding: 4px 9px;
-        font-size: 11px;
-        font-weight: 700;
-        z-index: 2;
-        white-space: nowrap;
-    ">🚨 Pilne</span>`
+            ? `<span class="deadline-badge ${urgency === "Termin przekroczony" ? "deadline-badge-overdue" : "deadline-badge-near"}" title="${escapeHtml(urgency)}">${urgency === "Termin przekroczony" ? "🚨 Po terminie" : "⏳ Termin bliski"}</span>`
             : "";
 
         const missingMaterialHtml = hasMissingMaterial
@@ -764,7 +754,7 @@
         card.innerHTML = `
                 ${urgencyHtml}
 
-                    <div class="card-header" style="padding-right: 65px;">
+                    <div class="card-header" style="padding-right: ${urgency ? "105px" : "65px"};">
                         <p class="order-number">
                             <strong>${escapeHtml(order.order_number)}</strong>
                         </p>
@@ -958,6 +948,38 @@
         } catch (error) {
             console.error(error);
             showMessage("Nie udało się pobrać raportu AI", "error");
+        }
+    }
+
+    async function downloadOrderAIReport(orderId, button) {
+        const originalText = button.textContent.trim();
+        button.disabled = true;
+        button.textContent = "Generowanie raportu...";
+        showMessage("AI generuje raport dla zlecenia...", "info");
+
+        try {
+            const response = await fetch(`/orders/${orderId}/ai-summary`);
+            if (!response.ok) {
+                throw new Error(`Nie udało się wygenerować raportu (HTTP ${response.status})`);
+            }
+
+            const blob = await response.blob();
+            const url = window.URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = `Raport_AI_${orderId}.pdf`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            window.URL.revokeObjectURL(url);
+
+            showMessage("Raport AI pobrany pomyślnie", "success");
+        } catch (error) {
+            console.error(error);
+            showMessage(error.message || "Nie udało się pobrać raportu AI", "error");
+        } finally {
+            button.disabled = false;
+            button.textContent = originalText;
         }
     }
 

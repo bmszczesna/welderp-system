@@ -123,7 +123,7 @@
             </div>
 
             <div style="flex: 1; min-width: 150px;">
-                <label for="archiveDateFrom">Data przyjęcia od</label>
+                <label for="archiveDateFrom">Data zakończenia od</label>
                 <input
                         type="date"
                         id="archiveDateFrom"
@@ -133,7 +133,7 @@
             </div>
 
             <div style="flex: 1; min-width: 150px;">
-                <label for="archiveDateTo">Data przyjęcia do</label>
+                <label for="archiveDateTo">Data zakończenia do</label>
                 <input
                         type="date"
                         id="archiveDateTo"
@@ -305,18 +305,18 @@
             const clientName = (order.client_name || "")
                 .toLocaleLowerCase("pl");
 
-            const receivedDate = order.date_received
-                ? order.date_received.slice(0, 10)
+            const completedDate = order.completed_at
+                ? order.completed_at.slice(0, 10)
                 : "";
 
             const matchesClient =
                 !query || clientName.includes(query);
 
             const matchesFrom =
-                !dateFrom || (receivedDate && receivedDate >= dateFrom);
+                !dateFrom || (completedDate && completedDate >= dateFrom);
 
             const matchesTo =
-                !dateTo || (receivedDate && receivedDate <= dateTo);
+                !dateTo || (completedDate && completedDate <= dateTo);
 
             return matchesClient && matchesFrom && matchesTo;
         });
@@ -383,11 +383,11 @@
             ">
 
                 <span>
-                    📥 Data złożenia:
+                    ✅ Data zakończenia:
                     ${
-                order.date_received
-                    ? escapeHtml(order.date_received.slice(0, 10))
-                    : "Brak"
+                order.completed_at
+                    ? escapeHtml(order.completed_at.slice(0, 10))
+                    : "Brak daty zakończenia"
             }
                 </span>
 
@@ -489,6 +489,20 @@
                             ${
                     order.date_received
                         ? order.date_received.slice(0, 10)
+                        : "Brak"
+                }
+
+                        </p>
+
+                        <p>
+
+                            <strong>
+                                Data zakończenia:
+                            </strong>
+
+                            ${
+                    order.completed_at
+                        ? order.completed_at.slice(0, 10)
                         : "Brak"
                 }
 

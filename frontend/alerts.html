@@ -11,7 +11,7 @@
         <header class="topbar">
             <div>
                 <h1 class="title">Alerty zleceń</h1>
-                <p class="alerts-subtitle">Aktywne opóźnienia i przekroczone terminy</p>
+                <p class="alerts-subtitle">Aktywne alerty i problemy ze zleceniami</p>
             </div>
             <div class="actions">
                 <button class="btn" type="button" onclick="window.location.href='/kanban.html'">Tablica Kanban</button>
@@ -34,6 +34,18 @@
                 <span class="alerts-summary-label">Przekroczone terminy</span>
                 <strong id="deadlineAlerts" class="alerts-summary-count deadline-count">—</strong>
             </div>
+            <div class="alerts-summary-item">
+                <span class="alerts-summary-label">Pilne terminy</span>
+                <strong id="urgentAlerts" class="alerts-summary-count urgent-count">—</strong>
+            </div>
+            <div class="alerts-summary-item">
+                <span class="alerts-summary-label">Braki materiału</span>
+                <strong id="materialAlerts" class="alerts-summary-count material-count">—</strong>
+            </div>
+            <div class="alerts-summary-item">
+                <span class="alerts-summary-label">Do poprawy</span>
+                <strong id="correctionAlerts" class="alerts-summary-count correction-count">—</strong>
+            </div>
             <span id="alertsUpdated" class="alerts-updated" aria-live="polite"></span>
         </section>
 
@@ -43,6 +55,9 @@
                 <option value="all">Wszystkie alerty</option>
                 <option value="queue_delay">Opóźnienie w kolejce</option>
                 <option value="deadline_overdue">Przekroczony termin</option>
+                <option value="deadline_urgent">Pilny termin (do 2 dni)</option>
+                <option value="material_shortage">Brak materiału</option>
+                <option value="needs_correction">Do poprawy</option>
             </select>
         </section>
 

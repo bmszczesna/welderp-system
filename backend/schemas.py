@@ -281,9 +281,15 @@ class AlertItem(BaseModel):
     order_number: str
     client_name: Optional[str] = None
     status: OrderStatus
-    alert_type: Literal["queue_delay", "deadline_overdue"]
+    alert_type: Literal[
+        "queue_delay",
+        "deadline_overdue",
+        "deadline_urgent",
+        "material_shortage",
+        "needs_correction",
+    ]
     message: str
-    days_count: int
+    days_count: Optional[int] = None
 
 
 class AlertsListResponse(BaseModel):

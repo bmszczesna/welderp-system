@@ -2,6 +2,7 @@
   "name": "welderp-frontend-tests",
   "private": true,
   "scripts": {
+    "postinstall": "playwright install chromium",
     "test": "playwright test"
   },
   "devDependencies": {

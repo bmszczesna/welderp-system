@@ -220,33 +220,18 @@ Wykonują żądania do FastAPI na odizolowanej, tymczasowej bazie SQLite. Obejmu
 logowanie i role, zlecenia i statusy produkcji, dokumenty PDF, magazyn,
 rezerwacje i prognozy oraz błędne żądania i walidację.
 
-Testy UI korzystają z Playwright i Chromium. Wymagają Node.js 20 lub nowszego
-(CI używa Node.js 22). Po instalacji zależności backendu (`requirements-dev.txt`)
-przygotuj narzędzia przeglądarkowe:
+Na Windows uruchom testy UI z katalogu projektu:
 
 ```powershell
-cd frontend-tests
-npm ci
-npx playwright install chromium
-npm test
+.\scripts\test-ui.ps1
 ```
 
-Scenariusze UI sprawdzają m.in. zatwierdzanie jakości i zwrot do poprawy,
-archiwizowanie oraz filtrowanie archiwum, walidację, dodawanie i usuwanie
-załączników PDF, a także planowanie, przyjmowanie i anulowanie dostaw.
-
-Jeśli aplikacja nie działa pod adresem `http://127.0.0.1:8000`, Playwright
-uruchomi ją lokalnie przy użyciu `.venv`; nie trzeba osobno aktywować venv ani
-uruchamiać serwera. Odpowiedzi API w testach UI są kontrolowane, więc testowe
-logowanie, materiały i zlecenia nie zapisują się w bazie. Aby obserwować
-przebieg w oknie Chromium lub otworzyć panel interaktywny, uruchom:
-
-```powershell
-npx playwright test --headed
-npx playwright test --ui
-```
-
-Inny działający serwer można wskazać przez zmienną `WELDERP_BASE_URL`.
+Skrypt pobierze do `.tools` przenośny Node.js 22, jeśli nie ma go jeszcze
+w projekcie, a następnie zainstaluje Playwright i Chromium oraz uruchomi testy.
+Aby zobaczyć testy w przeglądarce, użyj `.\scripts\test-ui.ps1 -Headed`.
+Jeśli aplikacja nie działa na `http://127.0.0.1:8000`, Playwright uruchomi ją
+lokalnie. Inny adres można podać przez `WELDERP_BASE_URL`. Testy używają
+kontrolowanych odpowiedzi API, więc nie zmieniają danych aplikacji.
 
 Bez `DATABASE_URL` aplikacja korzysta z lokalnego `test.db` w katalogu projektu.
 To odrębna baza od PostgreSQL w Dockerze. Testy mają własną bazę w pamięci

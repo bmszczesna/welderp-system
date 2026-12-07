@@ -214,6 +214,7 @@ backups/
 frontend-tests/node_modules/
 frontend-tests/test-results/
 frontend-tests/playwright-report/
+.tools/
 
 # Local configuration, personal notes, reports and working databases
 .idea/

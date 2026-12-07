@@ -16,7 +16,7 @@ jobs:
         working-directory: frontend-tests
         run: |
           npm ci
-          npx playwright install --with-deps chromium
+          npx playwright install-deps chromium
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

@@ -204,6 +204,35 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --reload
 ```
 
+### Testy API i UI
+
+Testy API uruchomisz w katalogu projektu:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```
+
+Polecenie bezpośrednio używa Pythona z `.venv` — nie musisz wcześniej
+aktywować środowiska. Jeśli je aktywujesz, możesz zamiast tego wykonać
+`python -m pytest`.
+
+Wykonują żądania do FastAPI na odizolowanej, tymczasowej bazie SQLite. Obejmują
+logowanie i role, zlecenia i statusy produkcji, dokumenty PDF, magazyn,
+rezerwacje i prognozy oraz błędne żądania i walidację.
+
+Na Windows uruchom testy UI z katalogu projektu:
+
+```powershell
+.\scripts\test-ui.ps1
+```
+
+Skrypt pobierze do `.tools` przenośny Node.js 22, jeśli nie ma go jeszcze
+w projekcie, a następnie zainstaluje Playwright i Chromium oraz uruchomi testy.
+Aby zobaczyć testy w przeglądarce, użyj `.\scripts\test-ui.ps1 -Headed`.
+Jeśli aplikacja nie działa na `http://127.0.0.1:8000`, Playwright uruchomi ją
+lokalnie. Inny adres można podać przez `WELDERP_BASE_URL`. Testy używają
+kontrolowanych odpowiedzi API, więc nie zmieniają danych aplikacji.
+
 Bez `DATABASE_URL` aplikacja korzysta z lokalnego `test.db` w katalogu projektu.
 To odrębna baza od PostgreSQL w Dockerze. Testy mają własną bazę w pamięci
 i katalog `.test-artifacts/uploads`; nie korzystają z danych aplikacji.

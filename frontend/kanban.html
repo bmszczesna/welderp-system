@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>WeldERP</title>
-    <link rel="stylesheet" href="/frontend/css/kanban.css">
+    <link rel="stylesheet" href="/frontend/css/kanban.css?v=account-dialogs">
     <link rel="stylesheet" href="/frontend/css/material-plan.css?v=komunikaty-1">
 </head>
 <body>
@@ -12,16 +12,18 @@
     <header class="topbar">
         <div>
             <h1 class="title">WeldERP</h1>
+            <span id="kanbanUser" hidden></span>
         </div>
         <div class="actions">
-            <button class="btn" onclick="openOperatorModal()">Operatorzy</button>
+            <button class="btn" type="button" data-manager-only hidden onclick="openOperatorModal()">Operatorzy</button>
             <button class="btn" type="button" onclick="window.location.href='/frontend/alerts.html'">Alerty</button>
             <button class="btn" type="button" data-manager-only hidden
                     onclick="window.location.href='/frontend/warehouse.html'">Magazyn
             </button>
+            <button class="btn" type="button" data-manager-only hidden onclick="openStaffDialog()">Role kont</button>
             <button class="btn" type="button" id="refreshBtn">Odśwież</button>
-            <button class="btn" type="button" onclick="downloadAIReport()">Raport AI</button>
-            <button class="btn btn-primary" type="button" id="newOrderBtn">+ Nowe zlecenie</button>
+            <button class="btn" type="button" onclick="downloadAIReport(this)">Raport AI</button>
+            <button class="btn btn-primary" type="button" id="newOrderBtn" data-manager-only hidden>+ Nowe zlecenie</button>
             <button class="btn" onclick="window.location.href='/archive.html'">Archiwum</button>
             <button class="btn" onclick="logout()" style="background: #fee2e2; color: #ef4444; border: none;">Wyloguj
             </button>
@@ -99,7 +101,7 @@
                     kartę PDF</a>
                 <button id="btnOrderAiSummary" class="btn"
                         style="background: #8b5cf6; color: white; border-color: #8b5cf6;"
-                        onclick="downloadOrderAIReport(currentOpenOrderId, this)">Raport AI zlecenia
+                        onclick="openOrderAIReport(currentOpenOrderId, this)">Raport AI zlecenia
                 </button>
                 <button id="btnDeleteOrder" class="btn btn-danger-soft" style="display: none;"
                         onclick="deleteOrder(currentOpenOrderId)">Usuń zlecenie
@@ -187,35 +189,93 @@
     </div>
 </div>
 
-<div id="operatorModal" class="modal-overlay" style="display:none;">
-    <div class="modal-box" style="max-width: 400px;">
-        <h3 style="margin-top: 0; margin-bottom: 20px; color: #1f2937;">Zarządzaj operatorami</h3>
-
-        <div style="display: flex; gap: 8px; margin-bottom: 20px;">
-            <input type="text" id="newOpName" placeholder="Imię i nazwisko"
-                   style="flex: 1; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px;">
-            <button onclick="addOperator()"
-                    style="background: #10b981; color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-weight: bold;">
-                Dodaj
-            </button>
-        </div>
-
-        <div id="opList" style="border-top: 1px solid #e5e7eb; pt: 10px;">
-        </div>
-
-        <button class="btn" style="width: 100%; margin-top: 20px; background: #f3f4f6;"
-                onclick="document.getElementById('operatorModal').style.display='none'">Zamknij
-        </button>
+<dialog id="operatorModal" class="modal-box account-dialog" aria-labelledby="operatorsTitle">
+    <h2 id="operatorsTitle">Konta operatorów</h2>
+    <p id="operatorsMessage" class="account-dialog-message" role="status"></p>
+    <ul id="opList" class="operator-accounts" hidden></ul>
+    <div class="account-dialog-actions">
+        <button class="btn" type="button" onclick="document.getElementById('operatorModal').close()">Zamknij</button>
+        <button class="btn btn-primary" type="button"
+                onclick="document.getElementById('operatorModal').close(); openStaffDialog();">Role kont</button>
     </div>
-</div>
+</dialog>
 
-<script src="/frontend/js/api.js?v=manager-planning-1"></script>
+<dialog id="correctionDialog" class="modal-box" aria-labelledby="correctionTitle">
+    <form id="correctionForm">
+        <h3 id="correctionTitle">Odeślij do poprawy</h3>
+        <p><label><input type="checkbox" name="all_parts"> Całe zlecenie</label></p>
+        <fieldset id="correctionParts">
+            <legend>Wybierz części</legend>
+            <div id="correctionPartList"></div>
+        </fieldset>
+        <p><label for="correctionReason">Powód poprawki</label></p>
+        <textarea id="correctionReason" name="reason" required maxlength="500" rows="3"></textarea>
+        <p id="correctionError" role="alert" hidden></p>
+        <div class="correction-actions">
+            <button type="button" class="btn" id="cancelCorrection">Anuluj</button>
+            <button type="submit" class="btn btn-primary">Zapisz poprawkę</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="staffDialog" class="modal-box account-dialog" aria-labelledby="staffTitle">
+    <h2 id="staffTitle">Role kont</h2>
+    <form id="staffForm" class="account-fields" hidden>
+        <label>Konto
+            <select name="user_id" required></select>
+        </label>
+        <label>Rola
+            <select name="role">
+                <option value="operator">Operator</option>
+                <option value="quality">Kontrola jakości</option>
+            </select>
+        </label>
+    </form>
+    <p id="staffMessage" class="account-dialog-message" role="status"></p>
+    <div class="account-dialog-actions">
+        <button type="button" class="btn" onclick="document.getElementById('staffDialog').close()">Zamknij</button>
+        <button id="staffSubmit" type="submit" form="staffForm" class="btn btn-primary" hidden>Zapisz rolę</button>
+    </div>
+</dialog>
+
+<dialog id="orderAiDialog" class="report-dialog" aria-labelledby="orderAiTitle">
+    <header class="report-dialog-header">
+        <div>
+            <h2 id="orderAiTitle">Raport zlecenia</h2>
+            <p id="orderAiMode" class="report-dialog-mode" hidden>Bez analizy AI</p>
+        </div>
+        <div class="report-dialog-actions">
+            <a class="btn btn-primary" id="orderAiDownload">Pobierz PDF</a>
+            <button class="btn" type="button" autofocus onclick="document.getElementById('orderAiDialog').close()">Zamknij</button>
+        </div>
+    </header>
+    <iframe id="orderAiPreview" class="report-dialog-preview" title="Podgląd raportu PDF"></iframe>
+</dialog>
+
+<script src="/frontend/js/api.js?v=report-mode-4"></script>
 <script src="/frontend/js/material-plan.js?v=zuzycie-2"></script>
 <script>
+    let canReviewQuality = false;
+    let canManageOrders = false;
+    let canRunProduction = false;
+    let operatorLogin = null;
+
     async function checkAuth() {
-        const res = await fetch("/orders/");
-        if (res.status === 401 || res.status === 403) {
-            window.location.href = "/frontend/login.html";
+        try {
+            const user = await WeldERP.getUser();
+            const profile = document.getElementById('kanbanUser');
+            const roles = {manager: 'kierownik', operator: 'operator', quality: 'kontrola jakości'};
+            profile.textContent = `${user.full_name} · ${roles[user.role] || user.role}`;
+            profile.hidden = false;
+            canReviewQuality = user.role === 'quality';
+            canManageOrders = user.role === 'manager';
+            canRunProduction = user.role === 'operator';
+            operatorLogin = canRunProduction ? user.username : null;
+            renderBoard();
+        } catch (error) {
+            if (error.status === 401 || error.status === 403) {
+                window.location.href = "/frontend/login.html";
+            }
         }
     }
 
@@ -239,6 +299,7 @@
     let searchQuery = "";
     let messageTimer = null;
     let currentOpenOrderId = null;
+    let orderEditVersion;
     let availableOperators = [];
     WeldERP.request('/metadata/material-units').then(data => {
         document.getElementById('materialUnits').innerHTML = data.units.map(unit => `<option value="${unit}"></option>`).join('');
@@ -247,8 +308,15 @@
 
     function operatorOptionsHtml() {
         return availableOperators.map(op =>
-            `<option value="${escapeHtml(op.name)}">${escapeHtml(op.name)}</option>`
+            `<option value="${escapeHtml(op.username)}">${escapeHtml(op.name)} (${escapeHtml(op.username)})</option>`
         ).join('');
+    }
+
+    function selectAssignedOperator(select, value, display = value) {
+        if (value && !Array.from(select.options).some(option => option.value === value)) {
+            select.add(new Option(`${display || value} — zapisane przypisanie`, value));
+        }
+        select.value = value || '';
     }
 
     function escapeHtml(value) {
@@ -302,7 +370,7 @@
         document.getElementById('modalOrderNumber').textContent = `Zlecenie: ${order.order_number}`;
         document.getElementById('btnDownloadPdf').href = `/orders/${order.id}/pdf`;
         document.getElementById('modalClient').textContent = order.client_name;
-        document.getElementById('modalOperator').textContent = order.operator || "Nie przypisano";
+        document.getElementById('modalOperator').textContent = order.operator_display || order.operator || "Nie przypisano";
         document.getElementById('modalDateReceived').textContent = order.date_received ? order.date_received.slice(0, 10) : "2026-05-18";
         document.getElementById('modalDeadline').textContent = order.date_deadline ? order.date_deadline.slice(0, 10) : "Brak";
 
@@ -311,28 +379,37 @@
         statusEl.style.color = STATUS_COLORS[order.status] || "#111827";
 
         const btnEdit = document.getElementById('btnEditOrder');
-        btnEdit.style.display = (order.status === 'COMPLETED' || order.status === 'ARCHIVED') ? 'none' : 'inline-block';
+        btnEdit.style.display = canManageOrders && ['IN_QUEUE', 'IN_PROGRESS'].includes(order.status) ? 'inline-block' : 'none';
         const btnDeleteOrder = document.getElementById('btnDeleteOrder');
-        btnDeleteOrder.style.display = order.status === 'IN_QUEUE' ? 'inline-block' : 'none';
+        btnDeleteOrder.style.display = canManageOrders && order.status === 'IN_QUEUE' ? 'inline-block' : 'none';
 
         const readOnly = order.status === 'COMPLETED' || order.status === 'ARCHIVED';
-        const canRecordProduction = order.status === 'IN_PROGRESS' && order.materials_ready;
+        const canRecordProduction = canRunProduction && order.status === 'IN_PROGRESS' && order.materials_ready;
+        const canUndoAsQuality = canReviewQuality && order.status === 'QUALITY_CHECK';
+        const canUndoAsOperator = canRunProduction && ['IN_QUEUE', 'IN_PROGRESS'].includes(order.status);
         let productionHint = '';
-        if (order.status === 'QUALITY_CHECK') {
+        if (canReviewQuality && order.status === 'QUALITY_CHECK') {
             productionHint = 'Odznaczenie wykonanej operacji cofnie zlecenie do realizacji i wycofa zatwierdzenie jakości.';
-        } else if (order.status === 'IN_QUEUE') {
+        } else if (canRunProduction && order.status === 'IN_QUEUE') {
             productionHint = 'Możesz cofnąć oznaczenie wykonania. Nowe wykonanie zapiszesz po przeniesieniu zlecenia do realizacji.';
-        } else if (order.status === 'IN_PROGRESS') {
+        } else if (canRunProduction && order.status === 'IN_PROGRESS') {
             productionHint = 'Przed przekazaniem do kontroli jakości wykonaj wszystkie operacje i zapisz rzeczywiste zużycie materiału przy każdej części. Zużycie musi być większe od zera i rozliczone z magazynem.';
         } else if (readOnly) {
             productionHint = 'Zlecenie jest zakończone. Rejestr produkcji jest dostępny tylko do odczytu.';
         }
         let partsHtml = order.materials_ready ? '' : '<p class="material-shortage">Zlecenie czeka na uzupełnienie materiałów. Szczegóły braków podano przy częściach.</p>';
+        const correction = order.needs_correction && order.status_events?.findLast(
+            event => event.reason?.startsWith('Do poprawy:')
+        );
+        if (correction) partsHtml += `<p class="production-hint">${escapeHtml(correction.reason)}</p>`;
         partsHtml += productionHint ? `<p class="production-hint" style="font-size:13px; color:#4b5563;">${productionHint}</p>` : '';
         partsHtml += `<ol class="modal-parts-list" style="padding-left: 20px; list-style-type: decimal;">`;
 
         if (order.parts && order.parts.length > 0) {
             order.parts.forEach(part => {
+                const partAssignment = part.operator ? part : order;
+                const partOperator = partAssignment.operator_display || partAssignment.operator;
+                const canSaveUsage = canRecordProduction && (!partAssignment.operator || partAssignment.operator === operatorLogin);
                 const pdfsHtml = (part.pdfs && part.pdfs.length > 0)
                     ? part.pdfs.map(pdf => `<a href="${escapeHtml(pdf.url || ('/uploads/' + encodeURIComponent(pdf.file_name)))}" target="_blank" class="pdf-badge" style="margin-left:5px;">PDF</a>`).join('')
                     : '';
@@ -340,7 +417,8 @@
                 const materialButtonText = part.material_missing ? 'Materiał uzupełniony' : 'Brak materiału';
                 const materialButtonClass = part.material_missing ? 'material-ok-btn' : 'material-missing-btn';
                 const missingBadge = part.material_missing ? `<span class="material-missing-label">Brak materiału</span>` : '';
-                const canChangeMaterialStatus = order.status !== 'COMPLETED' && order.status !== 'ARCHIVED' && (!part.warehouse_material_id || part.material_missing);
+                const canChangeMaterialStatus = canRunProduction && ['IN_QUEUE', 'IN_PROGRESS'].includes(order.status)
+                    && (!part.warehouse_material_id || part.material_missing);
                 const materialActionHtml = canChangeMaterialStatus
                     ? `<button type="button" class="part-material-btn ${materialButtonClass}" onclick="togglePartMaterialMissing(${part.id}, ${!part.material_missing})">${materialButtonText}</button>`
                     : '';
@@ -351,7 +429,7 @@
 								<span class="part-name-text" style="font-weight: 600;">${escapeHtml(part.part_name)}</span>
 								<span class="material-badge">Materiał: ${escapeHtml(materialText)}</span>
 								${missingBadge}
-								<span style="font-size: 12px; color: #1e40af; background: #dbeafe; padding: 2px 8px; border-radius: 12px;">👤 ${escapeHtml(part.operator || 'Brak')}</span>
+								<span style="font-size: 12px; color: #1e40af; background: #dbeafe; padding: 2px 8px; border-radius: 12px;">👤 ${escapeHtml(partOperator || 'Nie przypisano')}</span>
 								<div class="part-pdfs">${pdfsHtml}</div>
 								${materialActionHtml}
 							</div>
@@ -360,27 +438,32 @@
                             <div class="part-material-usage" data-part-id="${part.id}" data-usage-version="${part.material_usage_version}">
                                 <div class="production-record-head"><strong>Zużycie materiału</strong></div>
                                 <div class="production-material-info">Materiał: <strong>${escapeHtml(part.material || 'Brak wpisanego materiału')}</strong></div>
-                                <p class="production-hint">${readOnly ? 'Zapisane zużycie tej części.' : 'Wpisz łączną zużytą ilość. Zapis automatycznie odejmie materiał z magazynu i zwolni wykorzystaną rezerwację. Poprawienie ilości rozliczy tylko różnicę.'}</p>
+                                <p class="production-hint">${canSaveUsage ? 'Wpisz łączną zużytą ilość. Korekta rozlicza różnicę w magazynie.' : 'Zapisane zużycie tej części.'}</p>
                                 <div class="production-grid">
                                     <label>Zużyta ilość
-                                        <input type="text" inputmode="decimal" class="part-material-quantity" value="${escapeHtml(part.material_quantity ?? '')}" placeholder="np. 1,25" ${canRecordProduction ? '' : 'disabled'}>
+                                        <input type="text" inputmode="decimal" class="part-material-quantity" value="${escapeHtml(part.material_quantity ?? '')}" placeholder="np. 1,25" ${canSaveUsage ? '' : 'disabled'}>
                                     </label>
                                     <label>Jedn.
-                                        <input type="text" class="part-material-unit" value="${escapeHtml(canRecordProduction ? part.planned_unit || part.material_unit || '' : part.material_unit || part.planned_unit || '')}" readonly>
+                                        <input type="text" class="part-material-unit" value="${escapeHtml(canSaveUsage ? part.planned_unit || part.material_unit || '' : part.material_unit || part.planned_unit || '')}" readonly>
                                     </label>
                                 </div>
-                                ${canRecordProduction ? `<button type="button" class="btn production-save-btn" onclick="savePartMaterialUsage(${part.id}, this.closest('.part-material-usage'))">Zapisz zużycie</button>` : ''}
+                                ${canSaveUsage ? `<button type="button" class="btn production-save-btn" onclick="savePartMaterialUsage(${part.id}, this.closest('.part-material-usage'))">Zapisz zużycie</button>` : ''}
                             </div>
 							<ol class="modal-steps-list" style="margin-top: 5px; padding-left: 30px;">
 									${part.steps.map(step => {
                     const checked = step.is_completed ? 'checked' : '';
-                    const disabled = canRecordProduction || (step.is_completed && !readOnly) ? '' : 'disabled';
+                    const assignment = [step, part, order].find(item => item.operator);
+                    const isAssigned = !assignment || assignment.operator === operatorLogin;
+                    const canCheck = isAssigned && canRecordProduction;
+                    const canUncheck = step.is_completed && (canUndoAsQuality || (isAssigned && canUndoAsOperator));
+                    const disabled = canCheck || canUncheck ? '' : 'disabled';
+                    const assignmentName = assignment?.operator_display || assignment?.operator || 'Nie przypisano';
                     return `
                                     <div class="step-item" data-step-id="${step.id}">
                                         <label class="step-check-row">
                                             <input type="checkbox" class="step-complete-checkbox" ${checked} ${disabled} onchange="saveStepCompletion(${step.id}, this)">
                                             <span class="step-text ${step.is_completed ? 'completed' : ''}">${escapeHtml(step.step_name)}</span>
-                                            <span class="step-operator">Operator: ${escapeHtml(step.operator || 'Brak')}</span>
+                                            <span class="step-operator">Operator: ${escapeHtml(assignmentName)}</span>
                                         </label>
                                         <span class="step-completed-at">${escapeHtml(formatDateTime(step.completed_at))}</span>
                                     </div>`;
@@ -410,8 +493,9 @@
         document.getElementById('modalEditContainer').style.display = 'block';
 
         document.getElementById('editOrderNumber').value = order.order_number;
+        orderEditVersion = order.edit_version;
         document.getElementById('editClient').value = order.client_name;
-        document.getElementById('editOperator').value = order.operator || "";
+        selectAssignedOperator(document.getElementById('editOperator'), order.operator, order.operator_display);
 
         document.getElementById('editDeadline').value = order.date_deadline ? order.date_deadline.slice(0, 10) : "";
 
@@ -488,7 +572,7 @@
 			   <button type="button" class="add-step-btn btn" style="margin-top: 10px; margin-left: 20px; font-size: 12px; padding: 6px 10px; cursor: pointer; background: #f3f4f6; color: #4b5563; border: 1px solid #d1d5db;">+ Dodaj krok</button>
 			`;
 
-        partEl.querySelector('.edit-part-operator').value = part.operator || "";
+        selectAssignedOperator(partEl.querySelector('.edit-part-operator'), part.operator, part.operator_display);
         partEl.querySelector('.edit-part-material').parentElement.style.display = 'none';
         partEl.querySelector('.edit-part-material').parentElement.insertAdjacentElement('afterend', MaterialPlan.create(part));
 
@@ -552,7 +636,7 @@
 			<button type="button" class="remove-step-btn" title="Usuń krok" style="color: #ef4444; border: none; background: #fee2e2; border-radius: 6px; padding: 6px 10px; font-weight: bold; cursor: pointer; transition: 0.2s;">X</button>
 		`;
 
-        stepEl.querySelector('.edit-step-operator').value = step.operator || "";
+        selectAssignedOperator(stepEl.querySelector('.edit-step-operator'), step.operator, step.operator_display);
 
         stepEl.querySelector('.remove-step-btn').addEventListener('click', () => {
             container.removeChild(stepEl);
@@ -603,8 +687,10 @@
             }
             const result = await WeldERP.request(`/orders/${currentOpenOrderId}`, WeldERP.json('PUT', {
                 order_number: number, client_name: client, date_deadline: deadline + 'T00:00:00',
-                operator: document.getElementById('editOperator').value || null, parts
+                operator: document.getElementById('editOperator').value || null,
+                expected_version: orderEditVersion, parts
             }));
+            orderEditVersion = result.edit_version;
             savedStructure = true;
             // Store returned IDs before uploads, so retrying cannot create duplicate parts/steps.
             for (const block of blocks) {
@@ -631,6 +717,7 @@
             showMessage(result.material_warnings?.length ? 'Zlecenie zapisane. ' + result.material_warnings.join(' ') : 'Zlecenie zapisane. Materiał zarezerwowany.', result.material_warnings?.length ? 'error' : 'success');
         } catch (error) {
             showMessage((savedStructure ? 'Dane zlecenia zapisane. Ponów zapis pozostałych załączników: ' : '') + error.message, 'error');
+            if (!savedStructure && error.status === 409) await loadOrders();
         } finally {
             saveButton.disabled = false;
         }
@@ -680,11 +767,15 @@
         return null;
     }
 
+    function canHandOffOrder(order) {
+        return canRunProduction && (!order.operator || order.operator === operatorLogin);
+    }
+
     function createCard(order) {
         const card = document.createElement("div");
         card.className = "order-card";
         card.style.position = "relative";
-        card.draggable = true;
+        card.draggable = canRunProduction && ['IN_QUEUE', 'IN_PROGRESS'].includes(order.status);
         card.dataset.orderId = String(order.id);
         card.dataset.status = order.status;
         const hasMissingMaterial = !order.materials_ready;
@@ -743,11 +834,20 @@
         const needsCorrectionHtml = needsCorrection
             ? `<p class="card-alert correction-alert">Do poprawy - priorytet</p>`
             : "";
+        let productionAction = "";
+        if (canRunProduction && order.materials_ready) {
+            if (order.status === "IN_QUEUE") {
+                productionAction = `<button class="btn" type="button" onclick="moveOrder(${order.id}, 'IN_PROGRESS')">Rozpocznij realizację</button>`;
+            } else if (order.status === "IN_PROGRESS" && canHandOffOrder(order)) {
+                productionAction = `<button class="btn" type="button" onclick="moveOrder(${order.id}, 'QUALITY_CHECK')">Przekaż do kontroli</button>`;
+            }
+        }
         let qualityActionsHtml = '';
-        if (order.status === "QUALITY_CHECK") {
+        if (order.status === "QUALITY_CHECK" && canReviewQuality) {
             qualityActionsHtml = `
 					${!order.is_approved ? `<button class="btn btn-success-card" onclick="approveOrder(event, ${order.id})">Zatwierdź jakość</button>` : ""}
 					${!order.is_approved ? `<button class="btn btn-correction-card" onclick="markNeedsCorrection(${order.id}, event)">Do poprawy</button>` : ""}
+                    ${order.is_approved ? `<button class="btn btn-success-card" onclick="moveOrder(${order.id}, 'COMPLETED')">Zakończ zlecenie</button>` : ""}
 				`;
         }
 
@@ -763,8 +863,9 @@
                     <p class="order-deadline">${escapeHtml(deadlineStr)}</p>
                 ${missingMaterialHtml}
 				${needsCorrectionHtml}
+                ${productionAction}
 				${qualityActionsHtml}
-                 ${order.status === "COMPLETED" ? `
+                 ${canManageOrders && order.status === "COMPLETED" ? `
                 <button class="archive-btn-large" style="margin-top:10px;width:100%;"
                     onclick="archiveOrder(event, ${order.id})">
                     Archiwizuj
@@ -846,14 +947,22 @@
             return;
         }
 
+        if (targetStatus === 'COMPLETED' ? !canReviewQuality : !canRunProduction) return;
+
         if (current.status === 'COMPLETED') {
             showMessage("Zakończonych zleceń nie można przenosić!", "error");
             return;
         }
 
-        if (targetStatus === 'QUALITY_CHECK' && current.status !== 'IN_PROGRESS') {
-            showMessage("Do kontroli jakości można przekazać tylko zlecenie w realizacji.", "error");
-            return;
+        if (targetStatus === 'QUALITY_CHECK') {
+            if (!canHandOffOrder(current)) {
+                showMessage("Do kontroli jakości przekazuje operator przypisany do zlecenia.", "error");
+                return;
+            }
+            if (current.status !== 'IN_PROGRESS') {
+                showMessage("Do kontroli jakości można przekazać tylko zlecenie w realizacji.", "error");
+                return;
+            }
         }
 
         if (targetStatus === 'COMPLETED' && !current.is_approved) {
@@ -926,54 +1035,47 @@
         }
     }, 30000);
 
-    async function downloadAIReport() {
+    async function downloadAIReport(button) {
+        button.disabled = true;
         showMessage("AI generuje raport PDF...", "info");
 
         try {
-            const response = await fetch("/reports/ai-pdf"); // Endpoint w main.py
-
-            if (!response.ok) throw new Error("Błąd generowania raportu");
-
-            const blob = await response.blob();
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-
-            a.href = url;
-            a.download = `Raport_Produkcyjny_AI_${new Date().toISOString().slice(0, 10)}.pdf`;
-            document.body.appendChild(a);
-            a.click();
-            window.URL.revokeObjectURL(url);
-
-            showMessage("Raport pobrany pomyślnie", "success");
+            const {pdf, usedAi} = await WeldERP.requestPdf('/reports/ai-pdf');
+            WeldERP.downloadPdf(pdf, `Raport_Produkcji_${WeldERP.localDate()}.pdf`);
+            showMessage(usedAi ? "Rozpoczęto pobieranie raportu AI" : "Rozpoczęto pobieranie raportu bez analizy AI", "success");
         } catch (error) {
-            console.error(error);
-            showMessage("Nie udało się pobrać raportu AI", "error");
+            showMessage(error.message || "Nie udało się pobrać raportu AI", "error");
+        } finally {
+            button.disabled = false;
         }
     }
 
-    async function downloadOrderAIReport(orderId, button) {
+    const orderAiDialog = document.getElementById('orderAiDialog');
+    const orderAiPreview = document.getElementById('orderAiPreview');
+    const orderAiDownload = document.getElementById('orderAiDownload');
+    orderAiDialog.addEventListener('close', () => {
+        URL.revokeObjectURL(orderAiDownload.href);
+        orderAiDownload.removeAttribute('href');
+        orderAiPreview.removeAttribute('src');
+    });
+
+    async function openOrderAIReport(orderId, button) {
         const originalText = button.textContent.trim();
         button.disabled = true;
         button.textContent = "Generowanie raportu...";
         showMessage("AI generuje raport dla zlecenia...", "info");
 
         try {
-            const response = await fetch(`/orders/${orderId}/ai-summary`);
-            if (!response.ok) {
-                throw new Error(`Nie udało się wygenerować raportu (HTTP ${response.status})`);
-            }
-
-            const blob = await response.blob();
-            const url = window.URL.createObjectURL(blob);
-            const link = document.createElement("a");
-            link.href = url;
-            link.download = `Raport_AI_${orderId}.pdf`;
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-            window.URL.revokeObjectURL(url);
-
-            showMessage("Raport AI pobrany pomyślnie", "success");
+            const {pdf, usedAi} = await WeldERP.requestPdf(`/orders/${orderId}/ai-summary`);
+            if (currentOpenOrderId !== orderId || document.getElementById('orderModal').style.display === 'none') return;
+            const url = URL.createObjectURL(pdf);
+            orderAiDownload.href = url;
+            orderAiDownload.download = `Raport_Zlecenia_${orderId}.pdf`;
+            orderAiPreview.src = `${url}#view=Fit`;
+            document.getElementById('orderAiTitle').textContent = usedAi ? "Raport AI zlecenia" : "Raport zlecenia";
+            document.getElementById('orderAiMode').hidden = usedAi;
+            orderAiDialog.showModal();
+            showMessage(usedAi ? "Raport AI gotowy" : "Raport bez analizy AI jest gotowy", "success");
         } catch (error) {
             console.error(error);
             showMessage(error.message || "Nie udało się pobrać raportu AI", "error");
@@ -1025,24 +1127,130 @@
         }
     }
 
-    async function markNeedsCorrection(orderId, event = null) {
+    const correctionDialog = document.getElementById('correctionDialog');
+    const correctionForm = document.getElementById('correctionForm');
+    const correctionError = document.getElementById('correctionError');
+    const correctionSubmit = correctionForm.querySelector('button[type="submit"]');
+    const correctionParts = document.getElementById('correctionParts');
+    const correctionPartList = document.getElementById('correctionPartList');
+    const correctionAll = correctionForm.elements.all_parts;
+    correctionAll.addEventListener('change', () => {
+        correctionParts.disabled = correctionAll.checked;
+    });
+    document.getElementById('cancelCorrection').onclick = () => {
+        if (!correctionSubmit.disabled) correctionDialog.close();
+    };
+    correctionDialog.addEventListener('cancel', event => {
+        if (correctionSubmit.disabled) event.preventDefault();
+    });
+
+    function markNeedsCorrection(orderId, event = null) {
         if (event) event.stopPropagation();
-        if (!orderId) return;
+        const order = orders.find(item => item.id === orderId);
+        if (!order?.parts?.length) {
+            showMessage('Zlecenie nie zawiera części do poprawy.', 'error');
+            return;
+        }
+        correctionForm.reset();
+        correctionForm.dataset.orderId = orderId;
+        correctionParts.disabled = false;
+        correctionPartList.replaceChildren(...order.parts.map(part => {
+            const label = document.createElement('label');
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.name = 'part_ids';
+            input.value = part.id;
+            input.checked = order.parts.length === 1;
+            label.append(input, part.part_name);
+            return label;
+        }));
+        correctionError.hidden = true;
+        correctionDialog.showModal();
+    }
 
+    correctionForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (correctionSubmit.disabled) return;
+        const partIds = new FormData(correctionForm).getAll('part_ids').map(Number);
+        if (!correctionAll.checked && !partIds.length) {
+            correctionError.textContent = 'Wybierz co najmniej jedną część albo całe zlecenie.';
+            correctionError.hidden = false;
+            return;
+        }
+        const scope = correctionAll.checked ? {all_parts: true} : {part_ids: partIds};
+        correctionSubmit.disabled = true;
+        correctionError.hidden = true;
         try {
-            const res = await fetch(`/orders/${orderId}/needs-correction`, {method: "PUT"});
-            if (!res.ok) {
-                const data = await res.json();
-                throw new Error(WeldERP.errorMessage(data.detail));
-            }
-
+            await WeldERP.request(`/orders/${correctionForm.dataset.orderId}/needs-correction`, WeldERP.json('PUT', {
+                ...scope,
+                reason: correctionForm.elements.reason.value.trim()
+            }));
+            correctionDialog.close();
             showMessage("Zlecenie wróciło do oczekujących", "success");
             closeModal();
             await loadOrders();
-        } catch (e) {
-            showMessage("Nie udało się oznaczyć do poprawy", "error");
+        } catch (error) {
+            correctionError.textContent = error.message;
+            correctionError.hidden = false;
+        } finally {
+            correctionSubmit.disabled = false;
+        }
+    });
+
+    const staffDialog = document.getElementById('staffDialog');
+    const staffForm = document.getElementById('staffForm');
+    const staffMessage = document.getElementById('staffMessage');
+    const staffSubmit = document.getElementById('staffSubmit');
+
+    function showSelectedRole() {
+        const account = staffForm.elements.user_id.selectedOptions[0];
+        staffForm.elements.role.value = account?.dataset.requestedRole || account?.dataset.role || 'operator';
+    }
+
+    async function openStaffDialog() {
+        staffForm.hidden = true;
+        staffSubmit.hidden = true;
+        staffMessage.textContent = 'Wczytywanie kont…';
+        staffDialog.showModal();
+        try {
+            const users = await WeldERP.request('/auth/staff');
+            staffForm.elements.user_id.replaceChildren(...users.map(user => {
+                const label = `${user.full_name} (${user.username})`;
+                const requestedRole = user.quality_role_requested ? 'quality' : '';
+                const option = new Option(requestedRole ? `${label} — wniosek o kontrolę jakości` : label, user.id);
+                option.dataset.label = label;
+                option.dataset.role = user.role;
+                option.dataset.requestedRole = requestedRole;
+                return option;
+            }));
+            showSelectedRole();
+            staffForm.hidden = !users.length;
+            staffSubmit.hidden = !users.length;
+            staffMessage.textContent = users.length ? '' : 'Brak kont pracowników.';
+        } catch (error) {
+            staffMessage.textContent = error.message;
         }
     }
+
+    staffForm.elements.user_id.addEventListener('change', showSelectedRole);
+    staffForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        const account = staffForm.elements.user_id.selectedOptions[0];
+        staffSubmit.disabled = true;
+        try {
+            const user = await WeldERP.request(`/auth/staff/${account.value}/role`,
+                WeldERP.json('PUT', {role: staffForm.elements.role.value}));
+            account.dataset.role = user.role;
+            account.dataset.requestedRole = '';
+            account.textContent = account.dataset.label;
+            showSelectedRole();
+            staffMessage.textContent = 'Rola została zapisana.';
+        } catch (error) {
+            staffMessage.textContent = error.message;
+        } finally {
+            staffSubmit.disabled = false;
+        }
+    });
 
     async function deleteOrder(orderId) {
         if (!orderId) return;
@@ -1166,57 +1374,33 @@
 
 
     async function openOperatorModal() {
-        document.getElementById('operatorModal').style.display = 'block';
-        const res = await fetch('/operators/');
-        const ops = await res.json();
+        const dialog = document.getElementById('operatorModal');
         const list = document.getElementById('opList');
-
-        list.innerHTML = ops.map(op => `
-			<div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #f3f4f6;">
-				<span style="font-weight: 500; color: #374151;">${op.name}</span>
-				<button onclick="deleteOperator(${op.id})" style="background: #fee2e2; color: #ef4444; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 12px;">Usuń</button>
-			</div>
-		`).join('');
-    }
-
-    async function addOperator() {
-        const inputElement = document.getElementById('newOpName');
-        const name = inputElement.value;
-
-        if (!name.trim()) return;
-
-        await fetch(`/operators/?name=${encodeURIComponent(name)}`, {method: 'POST'});
-
-        inputElement.value = "";
-        openOperatorModal();
-        refreshOperatorDropdowns();
-    }
-
-    async function deleteOperator(opId) {
-        if (!confirm("Czy na pewno chcesz usunąć tego operatora?")) return;
-
+        const message = document.getElementById('operatorsMessage');
+        list.hidden = true;
+        message.textContent = 'Wczytywanie kont…';
+        dialog.showModal();
         try {
-            const res = await fetch(`/operators/${opId}`, {method: 'DELETE'});
-
-            if (res.status === 400) {
-                const data = await res.json();
-                alert(data.detail); // Wyświetli: "Nie można usunąć operatora."
-            } else if (res.ok) {
-                openOperatorModal();
-                refreshOperatorDropdowns();
-            } else {
-                alert("Wystąpił nieoczekiwany błąd.");
-            }
-        } catch (err) {
-            console.error(err);
-            alert("Błąd połączenia z serwerem.");
+            const accounts = await WeldERP.request('/operators/');
+            list.replaceChildren(...accounts.map(account => {
+                const item = document.createElement('li');
+                const name = document.createElement('strong');
+                const username = document.createElement('span');
+                name.textContent = account.name;
+                username.textContent = account.username;
+                item.append(name, username);
+                return item;
+            }));
+            list.hidden = !accounts.length;
+            message.textContent = accounts.length ? '' : 'Brak kont z rolą operatora.';
+        } catch (error) {
+            message.textContent = error.message;
         }
     }
 
     async function refreshOperatorDropdowns() {
         try {
-            const res = await fetch('/operators/');
-            availableOperators = await res.json();
+            availableOperators = await WeldERP.request('/operators/');
 
             const operatorSelects = document.querySelectorAll('select.part-operator, select.step-operator, select#editOperator, select.edit-part-operator, select.edit-step-operator');
 
@@ -1226,7 +1410,7 @@
 
                 select.innerHTML = defaultOption + operatorOptionsHtml();
 
-                select.value = currentVal;
+                selectAssignedOperator(select, currentVal);
             });
         } catch (err) {
             console.error("Błąd przy odświeżaniu listy operatorów:", err);

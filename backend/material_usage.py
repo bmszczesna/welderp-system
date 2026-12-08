@@ -21,12 +21,19 @@ def set_report(part, quantity, unit, force=False):
         part.owner.is_approved = False
 
 
-def reconcile(db, part_id, usage):
+def require_part_operator(part, username):
+    assigned = part.operator or part.owner.operator
+    if assigned and assigned != username:
+        raise HTTPException(status_code=403, detail="Zużycie może zapisać operator odpowiedzialny za część")
+
+
+def reconcile(db, part_id, usage, *, username):
     reservations.synchronize(db)
     part = db.scalar(select(models.OrderPart).where(models.OrderPart.id == part_id)
                      .with_for_update().execution_options(populate_existing=True))
     if part is None:
         raise HTTPException(status_code=404, detail="Nie znaleziono części")
+    require_part_operator(part, username)
     if part.owner.status != models.OrderStatus.IN_PROGRESS:
         raise HTTPException(status_code=400, detail="Zużycie materiału zapisuje się podczas realizacji zlecenia")
     if usage.material_quantity is not None and not part.material:

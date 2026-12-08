@@ -3,13 +3,15 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from backend import auth, models
+from backend.main import app
 
 
 @pytest.fixture
-def production_order(client, db_engine):
+def production_order(client, db_engine, request):
     # Authenticate with a real server-side session; password hashing is unrelated
     # to this fixture's production/warehouse checks.
     token = 'production-handoff-test-session'
@@ -30,23 +32,24 @@ def production_order(client, db_engine):
         'parts': [{'part_name': name, 'material': material['name'],
                    'warehouse_material_id': material['id'], 'planned_quantity': '10',
                    'steps': [{'step_name': 'Cięcie'}, {'step_name': 'Spawanie'}]}
-                  for name in ('Rama', 'Wspornik')],
+                  for name in getattr(request, 'param', ('Rama', 'Wspornik'))],
     })
     assert result.status_code == 201, result.text
     return client.get(f"/orders/{result.json()['order_id']}").json()
 
 
 def move(client, order, status):
-    return client.put(f"/orders/{order['id']}/status?status={status}")
+    role = {'COMPLETED': 'quality', 'ARCHIVED': 'manager'}.get(status, 'operator')
+    return client.for_role(role).put(f"/orders/{order['id']}/status?status={status}")
 
 
 def record_production(client, order, *, consume=True):
     assert move(client, order, 'IN_PROGRESS').status_code == 200
     for part in order['parts']:
         for step in part['steps']:
-            assert client.put(f"/steps/{step['id']}/completion", json={'is_completed': True}).status_code == 200
+            assert client.for_role("operator").put(f"/steps/{step['id']}/completion", json={'is_completed': True}).status_code == 200
         if consume:
-            result = client.put(f"/parts/{part['id']}/material-usage", json={
+            result = client.for_role("operator").put(f"/parts/{part['id']}/material-usage", json={
                 'material_quantity': '2.123456', 'material_unit': 'kg'})
             assert result.status_code == 200, result.text
 
@@ -65,10 +68,86 @@ def test_cannot_skip_production_from_queue(client, production_order):
         assert snapshot(client, production_order) == before
 
 
+def test_order_operator_hands_off_work_completed_by_another_operator(client, production_order):
+    assert client.post('/register/', json={
+        'username': 'handoff-lead', 'password': 'test', 'full_name': 'Operator zlecenia',
+    }).status_code == 201
+    record_production(client, production_order)
+    order_url = f"/orders/{production_order['id']}"
+    assert client.put(f'{order_url}/operator', params={'operator_name': 'handoff-lead'}).status_code == 200
+    assert move(client, production_order, 'QUALITY_CHECK').status_code == 403
+    assert client.get(order_url).json()['status'] == 'IN_PROGRESS'
+
+    with TestClient(app) as lead:
+        assert lead.post('/login/', json={'username': 'handoff-lead', 'password': 'test'}).status_code == 200
+        response = lead.put(f'{order_url}/status', params={'status': 'QUALITY_CHECK'})
+        assert response.status_code == 200, response.text
+    assert client.get(order_url).json()['status'] == 'QUALITY_CHECK'
+
+
+def test_quality_correction_requires_reworking_only_the_selected_part(client, production_order):
+    order_id = production_order['id']
+    first, second = production_order['parts']
+    record_production(client, production_order)
+    assert move(client, production_order, 'QUALITY_CHECK').status_code == 200
+    assert client.for_role("quality").put(f'/orders/{order_id}/needs-correction', json={
+        'part_id': second['id'], 'reason': 'Nierówny spaw',
+    }).status_code == 200
+
+    updated = client.get(f'/orders/{order_id}').json()
+    assert updated['status'] == 'IN_QUEUE'
+    assert updated['needs_correction']
+    assert all(step['is_completed'] for step in updated['parts'][0]['steps'])
+    assert all(not step['is_completed'] for step in updated['parts'][1]['steps'])
+    assert all(part['material_quantity'] == 2.123456 for part in updated['parts'])
+    history = client.get(f'/orders/{order_id}/history').json()
+    assert history[-1]['reason'] == 'Do poprawy: Wspornik — Nierówny spaw'
+
+    assert move(client, production_order, 'IN_PROGRESS').status_code == 200
+    assert move(client, production_order, 'QUALITY_CHECK').status_code == 400
+    for step in second['steps']:
+        assert client.for_role("operator").put(f"/steps/{step['id']}/completion", json={'is_completed': True}).status_code == 200
+    assert move(client, production_order, 'QUALITY_CHECK').status_code == 200
+    assert client.for_role("quality").put(f'/orders/{order_id}/approve').status_code == 200
+    assert not client.get(f'/orders/{order_id}').json()['needs_correction']
+
+
+@pytest.mark.parametrize("production_order", [('Rama', 'Wspornik', 'Płyta')], indirect=True)
+@pytest.mark.parametrize("whole_order", [False, True])
+def test_quality_correction_resets_the_requested_scope(client, production_order, whole_order):
+    record_production(client, production_order)
+    assert move(client, production_order, 'QUALITY_CHECK').status_code == 200
+    order_id = production_order['id']
+    first, second, third = (part['id'] for part in production_order['parts'])
+    correction_url = f'/orders/{order_id}/needs-correction'
+    quality = client.for_role("quality")
+    before = snapshot(client, production_order)
+    for selection in ({'part_ids': [first, third + 1000]}, {'part_ids': []},
+                      {'part_ids': [first], 'all_parts': True}):
+        assert quality.put(correction_url, json={**selection, 'reason': 'Powtórzyć montaż'}).status_code == 422
+        assert snapshot(client, production_order) == before
+
+    scope = {'all_parts': True} if whole_order else {'part_ids': [first, third]}
+    response = quality.put(correction_url, json={**scope, 'reason': 'Powtórzyć montaż'})
+    assert response.status_code == 200, response.text
+
+    updated, materials, movements = snapshot(client, production_order)
+    assert updated['status'] == 'IN_QUEUE'
+    assert updated['needs_correction']
+    for part in updated['parts']:
+        stayed_complete = part['id'] == second and not whole_order
+        assert all(step['is_completed'] == stayed_complete for step in part['steps'])
+        assert part['material_quantity'] == 2.123456
+    assert (materials, movements) == before[1:]
+    scope_label = 'Całe zlecenie' if whole_order else 'Rama, Płyta'
+    history = client.get(f'/orders/{order_id}/history').json()
+    assert history[-1]['reason'] == f'Do poprawy: {scope_label} — Powtórzyć montaż'
+
+
 def test_every_operation_of_every_part_is_required(client, production_order):
     record_production(client, production_order)
     last_step = production_order['parts'][-1]['steps'][-1]
-    assert client.put(f"/steps/{last_step['id']}/completion", json={'is_completed': False}).status_code == 200
+    assert client.for_role("operator").put(f"/steps/{last_step['id']}/completion", json={'is_completed': False}).status_code == 200
     before = snapshot(client, production_order)
     result = move(client, production_order, 'QUALITY_CHECK')
     assert result.status_code == 400
@@ -115,21 +194,33 @@ def test_approval_and_completion_recheck_existing_quality_records(
             part.material_unit = 'm'
         db.commit()
     before = snapshot(client, production_order)
-    result = (client.put(f"/orders/{production_order['id']}/approve") if action == 'approve'
+    result = (client.for_role("quality").put(f"/orders/{production_order['id']}/approve") if action == 'approve'
               else move(client, production_order, 'COMPLETED'))
     assert result.status_code == 400
     assert snapshot(client, production_order) == before
 
 
 def test_successful_pipeline_deducts_actual_usage_once_and_releases_only_unused_stock(client, production_order):
+    order_id = production_order['id']
+    assert client.put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 403
     record_production(client, production_order)
     assert move(client, production_order, 'QUALITY_CHECK').status_code == 200
+    part = production_order['parts'][0]
+    movement = client.post(f"/api/warehouse/materials/{part['warehouse_material_id']}/movements", json={
+        'kind': 'issue', 'quantity': '1', 'order_part_id': part['id'],
+    })
+    assert movement.status_code == 409
+    for actor in (client, client.for_role("operator")):
+        assert actor.put(f'/orders/{order_id}/approve').status_code == 403
+        assert actor.put(f'/orders/{order_id}/needs-correction').status_code == 403
     assert move(client, production_order, 'COMPLETED').status_code == 400  # Approval is still required.
-    assert client.put(f"/orders/{production_order['id']}/approve").status_code == 200
+    assert client.for_role("quality").put(f"/orders/{production_order['id']}/approve").status_code == 200
+    assert client.put(f'/orders/{order_id}/status?status=COMPLETED').status_code == 403
     before_stock = snapshot(client, production_order)[1][0]
     assert Decimal(before_stock['quantity']) == Decimal('95.753088')
     assert Decimal(before_stock['reserved_quantity']) == Decimal('15.753088')
     assert move(client, production_order, 'COMPLETED').status_code == 200
+    assert client.for_role("quality").put(f'/orders/{order_id}/status?status=ARCHIVED').status_code == 403
     completed, materials, movements = snapshot(client, production_order)
     assert completed['completed_at'] is not None
     assert all(Decimal(p['reserved_quantity']) == 0 for p in completed['parts'])
@@ -148,7 +239,7 @@ def test_manual_warehouse_issues_are_valid_consumption(client, production_order)
             'kind': 'issue', 'quantity': '3', 'order_part_id': part['id']})
         assert result.status_code == 201, result.text
     assert move(client, production_order, 'QUALITY_CHECK').status_code == 200
-    assert client.put(f"/orders/{production_order['id']}/approve").status_code == 200
+    assert client.for_role("quality").put(f"/orders/{production_order['id']}/approve").status_code == 200
     assert move(client, production_order, 'COMPLETED').status_code == 200
     assert Decimal(snapshot(client, production_order)[1][0]['quantity']) == 94
 

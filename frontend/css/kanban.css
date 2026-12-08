@@ -628,6 +628,177 @@ body {
     overflow: hidden;
 }
 
+dialog.modal-box {
+    border: 1px solid var(--border);
+    box-shadow: 0 16px 48px rgba(15, 23, 42, .20);
+}
+
+dialog.modal-box:focus-visible {
+    outline: none;
+}
+
+.account-dialog {
+    position: fixed;
+    inset: 0;
+    width: min(460px, calc(100vw - 28px));
+    max-height: calc(100dvh - 28px);
+    margin: auto;
+    padding: 24px;
+}
+
+.account-dialog::backdrop {
+    background: rgba(15, 23, 42, .48);
+}
+
+.account-dialog h2 {
+    margin: 0 0 18px;
+    font-size: 21px;
+}
+
+.account-fields:not([hidden]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+}
+
+.account-fields label {
+    display: grid;
+    gap: 6px;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.account-fields select {
+    appearance: none;
+    width: 100%;
+    min-width: 0;
+    padding: 9px 36px 9px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background:
+        linear-gradient(45deg, transparent 50%, #64748b 50%) right 17px center / 5px 5px no-repeat,
+        linear-gradient(135deg, #64748b 50%, transparent 50%) right 12px center / 5px 5px no-repeat,
+        var(--card);
+    color: var(--text);
+    font: inherit;
+    font-weight: 400;
+}
+
+.account-dialog-message {
+    margin: 10px 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.account-dialog-message:empty {
+    display: none;
+}
+
+.account-dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 20px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+}
+
+.operator-accounts {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.operator-accounts li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+    overflow-wrap: anywhere;
+}
+
+.operator-accounts li:last-child {
+    border-bottom: 0;
+}
+
+.operator-accounts span {
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.report-dialog {
+    position: fixed;
+    inset: 0;
+    box-sizing: border-box;
+    width: min(940px, calc(100vw - 32px));
+    height: min(860px, calc(100dvh - 32px));
+    max-width: none;
+    max-height: none;
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+    background: var(--card);
+    color: var(--text);
+    box-shadow: 0 16px 48px rgba(15, 23, 42, .24);
+}
+
+.report-dialog[open] {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+}
+
+.report-dialog::backdrop {
+    background: rgba(15, 23, 42, .65);
+}
+
+.report-dialog-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+}
+
+.report-dialog-header h2 {
+    margin: 0;
+    font-size: 19px;
+}
+
+.report-dialog-mode {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.report-dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.report-dialog-actions .btn {
+    width: auto;
+    font-size: 14px;
+    line-height: 1.25;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.report-dialog-preview {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: #e2e8f0;
+}
+
 #archiveModal {
     align-items: center;
     justify-content: center;
@@ -878,6 +1049,41 @@ body {
     background: #fee2e2;
     color: #991b1b;
     border-color: #fecaca;
+}
+
+#correctionParts {
+    border: 1px solid #d5dbe5;
+    border-radius: 8px;
+    min-width: 0;
+}
+
+#correctionPartList {
+    max-height: 180px;
+    overflow-y: auto;
+}
+
+#correctionPartList label {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 4px 0;
+    overflow-wrap: anywhere;
+}
+
+#correctionParts:disabled {
+    color: #64748b;
+}
+
+#correctionReason {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.correction-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 12px;
 }
 
 .material-badge,

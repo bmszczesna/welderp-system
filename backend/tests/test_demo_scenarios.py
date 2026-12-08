@@ -1,5 +1,8 @@
 from datetime import date, datetime, time, timedelta, timezone
+from io import BytesIO
 from types import SimpleNamespace
+from urllib.error import HTTPError
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,11 +10,11 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from backend import alerts, database, main, models
+from backend import alerts, database, integrations, main, models
 from backend.main import _build_order_ai_data, app
 from backend.migrations import initialize_database
 from backend.routers import alerts as alerts_router
-from backend.seed_demo import PREFIX, SCENARIOS, seed_demo
+from backend.seed_demo import PREFIX, SCENARIOS, seed_demo, seed_demo_accounts, seed_warehouse_demo
 from backend.schemas import AlertsListResponse
 
 
@@ -39,6 +42,7 @@ def demo_database(monkeypatch):
 @pytest.fixture
 def demo_client(demo_database):
     with TestClient(app) as client:
+        assert client.post('/login/', json={'username': 'demo', 'password': 'demo123'}).status_code == 200
         yield client
 
 
@@ -46,6 +50,52 @@ def get_demo_order(db, number):
     return db.scalar(
         select(models.Order).where(models.Order.order_number == f"{PREFIX}{number:03d}")
     )
+
+
+def test_presentation_demo_is_small_and_ready_for_quality(client, db_engine):
+    seed_demo(db_engine, REFERENCE_DATE, include_legacy_account=False, presentation=True)
+    seed_warehouse_demo(db_engine, REFERENCE_DATE, presentation=True)
+
+    with Session(db_engine) as db:
+        orders = list(db.scalars(select(models.Order)))
+        assert len(orders) == 6
+        assert {order.status for order in orders} == set(models.OrderStatus)
+        assert get_demo_order(db, 2).parts[0].material_missing
+        assert {user.username for user in db.scalars(select(models.User))} == {
+            'kierownik_demo', 'kontrola_demo', 'operator_demo', 'anna.wrona.demo',
+        }
+        assert len(list(db.scalars(select(models.WarehouseMaterial)))) == 7
+        assert len(list(db.scalars(select(models.WarehouseDelivery)))) == 1
+        quality_order = get_demo_order(db, 11)
+        quality_id = quality_order.id
+        assert all(part.issued_quantity > 0 for part in quality_order.parts)
+
+    assert client.post('/login/', json={
+        'username': 'kontrola_demo', 'password': 'KontrolaDemo123!',
+    }).status_code == 200
+    result = client.put(f'/orders/{quality_id}/approve')
+    assert result.status_code == 200, result.text
+
+
+def test_refresh_demo_accounts_links_old_assignments_without_resetting_password(demo_database):
+    with Session(demo_database) as db, db.begin():
+        account = db.scalar(select(models.User).where(models.User.username == 'operator_demo'))
+        account.full_name = 'Operator demonstracyjny'
+        account.hashed_password = models.pwd_context.hash('inne-haslo')
+        order = get_demo_order(db, 1)
+        order.operator = order.parts[0].operator = 'Jan Majewski (DEMO)'
+        order.parts[0].steps[0].operator = 'Jan Majewski (DEMO)'
+
+    assert seed_demo_accounts(demo_database) == {
+        'added_accounts': 0, 'renamed_accounts': 1, 'linked_assignments': 3,
+    }
+    assert not any(seed_demo_accounts(demo_database).values())
+    with Session(demo_database) as db:
+        account = db.scalar(select(models.User).where(models.User.username == 'operator_demo'))
+        assert account.full_name == 'Jan Majewski'
+        assert models.pwd_context.verify('inne-haslo', account.hashed_password)
+        order = get_demo_order(db, 1)
+        assert order.operator == order.parts[0].operator == order.parts[0].steps[0].operator == 'operator_demo'
 
 
 def test_all_seeded_orders_match_their_scenarios(demo_database):
@@ -129,10 +179,11 @@ def test_archive_report_filters_and_calculates_from_completion_date(
 
     captured = {}
 
-    class FakeAI:
-        def generate_content(self, prompt):
-            captured["prompt"] = prompt
-            return SimpleNamespace(text="<p>Raport testowy</p>")
+    def fake_gemini(request, *, timeout):
+        assert request.full_url.endswith(":generateContent")
+        assert request.get_header("X-goog-api-key") == "test-key"
+        captured["prompt"] = json.loads(request.data)["contents"][0]["parts"][0]["text"]
+        return BytesIO(b'{"candidates":[{"content":{"parts":[{"text":"<p>Raport testowy</p>"}]}}]}')
 
     class FakeHTML:
         def __init__(self, *, string):
@@ -141,7 +192,8 @@ def test_archive_report_filters_and_calculates_from_completion_date(
         def write_pdf(self):
             return b"test-pdf"
 
-    monkeypatch.setattr(main, "get_ai_model", lambda: FakeAI())
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(integrations, "urlopen", fake_gemini)
     monkeypatch.setattr(main, "HTML", FakeHTML)
 
     response = demo_client.get(
@@ -155,6 +207,111 @@ def test_archive_report_filters_and_calculates_from_completion_date(
     assert "received-only" not in captured["prompt"]
     assert "'procent_terminowych': 50.0" in captured["prompt"]
     assert "'liczba_zlecen_z_mierzalnym_terminem': 2" in captured["prompt"]
+
+
+@pytest.mark.parametrize(("code", "detail_fragment"), [(403, "ograniczenia"), (404, "GEMINI_MODEL")])
+def test_report_explains_why_gemini_rejected_the_request(demo_client, monkeypatch, code, detail_fragment):
+    attempts = []
+
+    def reject_request(request, *, timeout):
+        attempts.append(code)
+        raise HTTPError(request.full_url, code, "internal provider error", {}, None)
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(integrations, "urlopen", reject_request)
+    response = demo_client.get("/reports/ai-pdf")
+    assert response.status_code == 502
+    assert detail_fragment in response.json()["detail"]
+    assert "internal provider error" not in response.json()["detail"]
+    assert attempts == [code]
+
+
+@pytest.mark.parametrize("gemini_status", [200, 429])
+def test_report_uses_only_flash_lite_and_handles_a_rate_limit(demo_client, monkeypatch, gemini_status):
+    models_called = []
+    captured = {}
+
+    def fake_gemini(request, *, timeout):
+        model = request.full_url.rsplit("/", 1)[-1].split(":")[0]
+        models_called.append(model)
+        if gemini_status == 200:
+            return BytesIO(b'{"candidates":[{"content":{"parts":[{"text":"<p>Raport</p>"}]}}]}')
+        raise HTTPError(request.full_url, 429, "rate limit", {}, None)
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(integrations, "urlopen", fake_gemini)
+
+    def fake_pdf(*, string):
+        captured["html"] = string
+        return SimpleNamespace(write_pdf=lambda: b"test-pdf")
+
+    monkeypatch.setattr(main, "HTML", fake_pdf)
+
+    response = demo_client.get("/reports/ai-pdf")
+    assert response.status_code == 200
+    assert response.content == b"test-pdf"
+    assert models_called == ["gemini-3.1-flash-lite"]
+    if gemini_status == 429:
+        assert response.headers["X-WeldERP-Report-Mode"] == "local"
+        assert "Gemini zgłosiło limit użycia." in captured["html"]
+        assert "Aktywne zlecenia po terminie" in captured["html"]
+    else:
+        assert response.headers["X-WeldERP-Report-Mode"] == "ai"
+
+
+@pytest.mark.parametrize("recovery", ["retry", None])
+def test_report_recovers_from_temporary_gemini_outage(demo_client, monkeypatch, recovery):
+    delays = []
+    requested_models = []
+
+    def fake_gemini(request, *, timeout):
+        model = request.full_url.rsplit("/", 1)[-1].split(":")[0]
+        requested_models.append(model)
+        if recovery == "retry" and delays:
+            return BytesIO(b'{"candidates":[{"content":{"parts":[{"text":"<p>Raport</p>"}]}}]}')
+        raise HTTPError(request.full_url, 503, "temporarily unavailable", {}, None)
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(integrations, "urlopen", fake_gemini)
+    monkeypatch.setattr(integrations, "sleep", delays.append)
+    monkeypatch.setattr(main, "HTML", lambda *, string: SimpleNamespace(write_pdf=lambda: b"test-pdf"))
+
+    response = demo_client.get("/reports/ai-pdf")
+    assert response.status_code == 200
+    assert response.content == b"test-pdf"
+    assert response.headers["X-WeldERP-Report-Mode"] == ("ai" if recovery else "local")
+    if recovery == "retry":
+        assert requested_models == ["gemini-3.1-flash-lite"] * 2
+        assert delays == [1]
+    else:
+        assert requested_models == ["gemini-3.1-flash-lite"] * 3
+        assert delays == [1, 3]
+
+
+def test_order_summary_without_ai_renders_a_labeled_facts_table(demo_client, demo_database, monkeypatch):
+    with Session(demo_database) as db:
+        order = get_demo_order(db, 7)
+        order_id, order_number = order.id, order.order_number
+
+    def rate_limited(request, *, timeout):
+        raise HTTPError(request.full_url, 429, "rate limit", {}, None)
+
+    captured = {}
+
+    def fake_pdf(*, string):
+        captured["html"] = string
+        return SimpleNamespace(write_pdf=lambda: b"test-pdf")
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(integrations, "urlopen", rate_limited)
+    monkeypatch.setattr(main, "HTML", fake_pdf)
+
+    response = demo_client.get(f"/orders/{order_id}/ai-summary")
+    assert response.status_code == 200
+    assert response.headers["X-WeldERP-Report-Mode"] == "local"
+    assert f'<p class="order-number">{order_number}</p>' in captured["html"]
+    assert '<table class="report-facts"><tbody><tr><th scope="row">Klient</th>' in captured["html"]
+    assert "Raport bez analizy AI." in captured["html"]
 
 
 def test_legacy_order_without_status_date_has_no_history_and_is_alert_safe(demo_database):

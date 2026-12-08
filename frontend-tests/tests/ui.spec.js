@@ -15,6 +15,8 @@ const operator = {
     role: 'operator',
 };
 
+const quality = {id: 3, username: 'test-quality', full_name: 'Test Kontrola jakości', role: 'quality'};
+
 async function respondJson(route, body, status = 200) {
     await route.fulfill({
         status,
@@ -65,15 +67,15 @@ function kanbanOrder(id, status, overrides = {}) {
     };
 }
 
-async function mockKanban(page, orders) {
-    await page.route('**/auth/me', route => respondJson(route, manager));
+async function mockKanban(page, orders, user = manager) {
+    await page.route('**/auth/me', route => respondJson(route, user));
     await page.route('**/metadata/material-units', route => respondJson(
         route, {units: ['kg'], max_pdf_bytes: 10 * 1024 * 1024},
     ));
     await page.route('**/metadata/material-catalog', route => respondJson(route, [
         {id: 5, name: 'Stal S235', unit: 'kg', available_quantity: 80},
     ]));
-    await page.route('**/operators/', route => respondJson(route, [{id: 1, name: 'Ada'}]));
+    await page.route('**/operators/', route => respondJson(route, [{id: 1, name: 'Ada', username: 'ada'}]));
     await page.route('**/orders/', route => respondJson(route, orders));
     await serveKanbanMarkup(page);
 }
@@ -234,7 +236,7 @@ test('operator cannot see the manager warehouse link or open the warehouse page'
 
     await page.goto('/frontend/warehouse.html');
     await expect(page.getByText(
-        'Twoje konto operatora nie ma dostępu do stanów i prognoz magazynu.',
+        'Stany i prognozy magazynu są dostępne dla kierownika.',
     )).toBeVisible();
 });
 
@@ -422,7 +424,7 @@ test('order form submits the selected material, part, and operation to the API',
     const catalog = [{id: 5, name: 'Stal S235', unit: 'kg', available_quantity: 80}];
     await page.route('**/auth/me', route => respondJson(route, manager));
     await page.route('**/metadata/material-catalog', route => respondJson(route, catalog));
-    await page.route('**/operators/', route => respondJson(route, [{id: 1, name: 'Ada'}]));
+    await page.route('**/operators/', route => respondJson(route, [{id: 1, name: 'Ada', username: 'ada'}]));
     await page.route('**/metadata/material-units', route => respondJson(
         route, {units: ['kg'], max_pdf_bytes: 10 * 1024 * 1024},
     ));
@@ -464,7 +466,7 @@ test('order form submits the selected material, part, and operation to the API',
         return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
     });
     await page.locator('#deadline').fill(deadline);
-    await page.locator('#operator').selectOption({label: 'Ada'});
+    await page.locator('#operator').selectOption('ada');
     await part.locator('.part-name').fill('Rama');
     await part.locator('.plan-material').selectOption('5');
     await part.locator('.plan-quantity').fill('12,5');
@@ -479,14 +481,14 @@ test('order form submits the selected material, part, and operation to the API',
     await expect.poll(() => submittedOrder).not.toBeNull();
     await expect.poll(() => successAlert).toContain('Zlecenie i załączniki zapisane.');
     expect(submittedOrder.order_number).toBe('UI/CREATE/1');
-    expect(submittedOrder.operator).toBe('Ada');
+    expect(submittedOrder.operator).toBe('ada');
     expect(submittedOrder.parts).toHaveLength(1);
     expect(submittedOrder.parts[0]).toMatchObject({
         part_name: 'Rama',
         material: 'Stal S235',
         warehouse_material_id: 5,
         planned_quantity: '12,5',
-        steps: [{step_name: 'Spawanie', operator: 'Ada'}],
+        steps: [{step_name: 'Spawanie', operator: 'ada'}],
     });
     expect(uploadedPdfs).toHaveLength(1);
     expect(uploadedPdfs[0].url).toBe('/parts/10/upload-pdf');
@@ -593,7 +595,7 @@ test('Kanban search filters active orders by number or client', async ({page}) =
 
 test('quality approval updates the order and removes quality actions', async ({page}) => {
     const order = kanbanOrder(61, 'QUALITY_CHECK');
-    await mockKanban(page, [order]);
+    await mockKanban(page, [order], quality);
     await page.route(`**/orders/${order.id}/approve`, async route => {
         order.is_approved = true;
         return respondJson(route, {message: 'Zlecenie zatwierdzone'});
@@ -606,13 +608,18 @@ test('quality approval updates the order and removes quality actions', async ({p
     await expect.poll(() => order.is_approved).toBe(true);
     await expect(card.getByRole('button', {name: 'Zatwierdź jakość'})).toHaveCount(0);
     await expect(card.getByRole('button', {name: 'Do poprawy'})).toHaveCount(0);
+    await expect(card.getByRole('button', {name: 'Zakończ zlecenie'})).toBeVisible();
     await expect(page.locator('#message')).toContainText('Zlecenie zatwierdzone!');
 });
 
 test('quality rejection returns the order to the queue with a correction marker', async ({page}) => {
-    const order = kanbanOrder(62, 'QUALITY_CHECK');
-    await mockKanban(page, [order]);
+    const order = kanbanOrder(62, 'QUALITY_CHECK', {
+        parts: [{id: 62, part_name: 'Rama'}, {id: 63, part_name: 'Wspornik'}]
+    });
+    let correction;
+    await mockKanban(page, [order], quality);
     await page.route(`**/orders/${order.id}/needs-correction`, async route => {
+        correction = route.request().postDataJSON();
         order.status = 'IN_QUEUE';
         order.needs_correction = true;
         return respondJson(route, {message: 'Zlecenie wróciło do oczekujących'});
@@ -621,24 +628,32 @@ test('quality rejection returns the order to the queue with a correction marker'
 
     await page.locator('#col-quality-check .order-card')
         .getByRole('button', {name: 'Do poprawy'}).click();
+    const dialog = page.getByRole('dialog', {name: 'Odeślij do poprawy'});
+    await dialog.getByRole('checkbox', {name: 'Rama'}).check();
+    await dialog.getByRole('checkbox', {name: 'Wspornik'}).check();
+    await dialog.getByLabel('Powód poprawki').fill('Nierówny spaw');
+    await dialog.getByRole('button', {name: 'Zapisz poprawkę'}).click();
 
     const correctedCard = page.locator('#col-in-queue .order-card');
     await expect(correctedCard).toContainText('Do poprawy - priorytet');
     await expect(correctedCard).toHaveClass(/needs-correction-card/);
     await expect(page.locator('#col-quality-check .order-card')).toHaveCount(0);
     expect(order.status).toBe('IN_QUEUE');
+    expect(correction).toEqual({part_ids: [62, 63], reason: 'Nierówny spaw'});
 });
 
 test('completed orders can be archived and found through archive filters', async ({page}) => {
     const completedOrder = kanbanOrder(63, 'COMPLETED', {
         order_number: 'UI/ARCHIVE/63',
         client_name: 'Klient Archiwalny A',
-        date_received: '2026-11-05T00:00:00',
+        date_received: '2026-10-28T00:00:00',
+        completed_at: '2026-11-05T00:00:00',
     });
     const existingArchivedOrder = kanbanOrder(64, 'ARCHIVED', {
         order_number: 'UI/ARCHIVE/64',
         client_name: 'Klient Archiwalny B',
         date_received: '2026-10-11T00:00:00',
+        completed_at: '2026-10-30T00:00:00',
     });
     const orders = [completedOrder, existingArchivedOrder];
     await mockKanban(page, orders);
@@ -657,10 +672,15 @@ test('completed orders can be archived and found through archive filters', async
 
     await page.goto('/archive.html');
     await expect(page.locator('#archiveContainer .order-card')).toHaveCount(2);
-    await page.locator('#archiveClient').fill('Klient Archiwalny A');
     await page.locator('#archiveDateFrom').fill('2026-11-01');
     await expect(page.locator('#archiveContainer .order-card')).toHaveCount(1);
     await expect(page.locator('#archiveContainer')).toContainText('UI/ARCHIVE/63');
+
+    await page.locator('#archiveDateFrom').fill('');
+    await expect(page.locator('#archiveContainer .order-card')).toHaveCount(2);
+    await page.locator('#archiveClient').fill('Klient Archiwalny B');
+    await expect(page.locator('#archiveContainer .order-card')).toHaveCount(1);
+    await expect(page.locator('#archiveContainer')).toContainText('UI/ARCHIVE/64');
     await expect(page.locator('#archiveCounter')).toHaveText('Wyświetlono 1 z 2 zleceń');
 });
 

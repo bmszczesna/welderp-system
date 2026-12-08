@@ -43,9 +43,10 @@ def initialize_database(engine):
 
     Base.metadata.create_all(bind=engine)
     additions = {
-        "users": {"role": "VARCHAR(20) NOT NULL DEFAULT 'operator'"},
+        "users": {"role": "VARCHAR(20) NOT NULL DEFAULT 'operator'",
+                  "quality_role_requested": "BOOLEAN NOT NULL DEFAULT false"},
         "orders": {"needs_correction": "BOOLEAN DEFAULT false", "status_changed_at": "TIMESTAMP",
-                   "completed_at": "TIMESTAMP"},
+                   "completed_at": "TIMESTAMP", "edit_version": "INTEGER NOT NULL DEFAULT 0"},
         "order_parts": {"material": "VARCHAR", "material_missing": "BOOLEAN DEFAULT false",
                         "material_quantity": "DOUBLE PRECISION", "material_unit": "VARCHAR",
                         "material_usage_version": "INTEGER NOT NULL DEFAULT 0",

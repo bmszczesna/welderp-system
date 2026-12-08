@@ -27,7 +27,8 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://warehouse_test:warehouse_test@db:5432/warehouse_preview
-      GEMINI_API_KEY: ""
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
       UPLOAD_DIR: /app/.test-artifacts/warehouse-preview-uploads
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]

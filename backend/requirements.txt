@@ -1,4 +1,3 @@
 -r requirements-core.txt
 weasyprint==59.0
 pydyf==0.7.0
-google-generativeai==0.3.1

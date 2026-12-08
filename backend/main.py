@@ -4,6 +4,7 @@ Order/production validation and transactional writes live in dedicated modules.
 Database upgrades run at application startup, not during module import.
 """
 import json
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from html import escape
@@ -16,8 +17,8 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from backend import auth, database, models, settings
-from backend.integrations import HTML, get_ai_model
+from backend import auth, database, models, order_service, settings
+from backend.integrations import HTML, generate_report_markup, get_ai_model
 from backend.migrations import initialize_database
 from backend.models import OrderStatus
 from backend.routers import alerts, orders, production, users, warehouse
@@ -38,7 +39,15 @@ app.include_router(users.router)
 app.include_router(alerts.router)
 app.include_router(warehouse.router)
 app.mount("/frontend", StaticFiles(directory=settings.ROOT_DIR / "frontend"), name="frontend")
-app.mount("/uploads", StaticFiles(directory=settings.UPLOAD_DIR), name="uploads")
+
+
+@app.get("/uploads/{filename}", dependencies=[Depends(auth.require_user)], include_in_schema=False)
+def download_attachment(filename: str):
+    root = settings.UPLOAD_DIR.resolve()
+    path = (root / filename).resolve()
+    if path.suffix.casefold() != ".pdf" or not path.is_relative_to(root) or not path.is_file():
+        raise HTTPException(status_code=404, detail="Nie znaleziono załącznika")
+    return FileResponse(path, media_type="application/pdf")
 
 
 @app.exception_handler(RequestValidationError)
@@ -77,11 +86,12 @@ def serve_archive():
     return FileResponse(settings.ROOT_DIR / "frontend/archive.html")
 
 
-@app.get("/orders/{order_id}/pdf")
+@app.get("/orders/{order_id}/pdf", dependencies=[Depends(auth.require_user)])
 def generate_order_pdf(order_id: int, db: Session = Depends(database.get_db)):
     order = db.query(models.Order).filter(models.Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
+    order_service.with_operator_names(db, [order])
 
     status_labels = {
         "IN_QUEUE": "Oczekujące",
@@ -147,7 +157,7 @@ def generate_order_pdf(order_id: int, db: Session = Depends(database.get_db)):
             steps_rows += f"""
                 <tr>
                     <td>{escape(step.step_name)}</td>
-                    <td>{escape(step.operator or "-")}</td>
+                    <td>{escape(step.operator_display or "-")}</td>
                     <td>
                         <span class="badge {'badge-ok' if step.is_completed else 'badge-muted'}">
                             {step_status}
@@ -184,7 +194,7 @@ def generate_order_pdf(order_id: int, db: Session = Depends(database.get_db)):
                         <th>Status materiału</th>
                         <td>{material_status}</td>
                         <th>Operator części</th>
-                        <td>{escape(part.operator or "-")}</td>
+                        <td>{escape(part.operator_display or "-")}</td>
                     </tr>
                 </table>
 
@@ -375,7 +385,7 @@ def generate_order_pdf(order_id: int, db: Session = Depends(database.get_db)):
                 </div>
                 <div class="info-box">
                     <span>Operator główny</span>
-                    <strong>{escape(order.operator or "-")}</strong>
+                    <strong>{escape(order.operator_display or "-")}</strong>
                 </div>
                 <div class="info-box">
                     <span>Kontrola jakości</span>
@@ -418,7 +428,43 @@ def generate_order_pdf(order_id: int, db: Session = Depends(database.get_db)):
     )
 
 
-@app.get("/reports/ai-pdf")
+REPORT_STATUS_LABELS = {
+    OrderStatus.IN_QUEUE: "Oczekujące",
+    OrderStatus.IN_PROGRESS: "W realizacji",
+    OrderStatus.QUALITY_CHECK: "Kontrola jakości",
+    OrderStatus.COMPLETED: "Zakończone",
+    OrderStatus.ARCHIVED: "Zarchiwizowane",
+}
+
+REPORT_FACTS_CSS = """
+    .report-note { margin: 0 0 12pt; color: #475569; font-size: 9pt; }
+    .report-facts { width: 100%; margin: 0; border-collapse: collapse; table-layout: fixed; }
+    .report-facts th, .report-facts td {
+        padding: 8pt 10pt;
+        border: 0;
+        border-bottom: 1px solid #e2e8f0;
+        text-align: left;
+        vertical-align: top;
+        overflow-wrap: break-word;
+    }
+    .report-facts th { width: 29%; background: #f1f5f9; color: #334155; font-weight: 600; }
+"""
+
+
+def report_markup(ai_model, prompt, facts):
+    try:
+        return generate_report_markup(ai_model, prompt), True
+    except HTTPException as error:
+        if error.status_code not in (429, 503):
+            raise
+        reason = "Gemini zgłosiło limit użycia." if error.status_code == 429 else "Gemini jest chwilowo niedostępne."
+        rows = "".join(f'<tr><th scope="row">{escape(label)}</th><td>{escape(str(value))}</td></tr>'
+                       for label, value in facts)
+        note = f'<p class="report-note">{reason} Raport bez analizy AI.</p>'
+        return f'{note}<table class="report-facts"><tbody>{rows}</tbody></table>', False
+
+
+@app.get("/reports/ai-pdf", dependencies=[Depends(auth.require_user)])
 def get_ai_report_pdf(db: Session = Depends(database.get_db)):
     # 1. Pobieranie danych z bazy
     ai_model = get_ai_model()
@@ -445,11 +491,19 @@ def get_ai_report_pdf(db: Session = Depends(database.get_db)):
     Użyj formatowania HTML (p, br, b, ul, li) w odpowiedzi.
     """
 
-    try:
-        ai_response = ai_model.generate_content(prompt)
-        ai_analysis_html = ai_response.text
-    except Exception as e:
-        ai_analysis_html = f"<p>Błąd generowania analizy AI: {str(e)}</p>"
+    counts = Counter(order.status for order in orders)
+    today = datetime.now().date()
+    overdue = sum(
+        order.status in (OrderStatus.IN_QUEUE, OrderStatus.IN_PROGRESS, OrderStatus.QUALITY_CHECK)
+        and order.date_deadline is not None and order.date_deadline.date() < today
+        for order in orders
+    )
+    ai_analysis_html, used_ai = report_markup(ai_model, prompt, [
+        ("Liczba zleceń", len(orders)),
+        *((label, counts[status]) for status, label in REPORT_STATUS_LABELS.items()),
+        ("Aktywne zlecenia po terminie", overdue),
+    ])
+    title = "Raport produkcyjny WeldERP AI" if used_ai else "Raport produkcyjny WeldERP"
 
     # 3. Tworzenie szablonu HTML dla PDF
     report_html = f"""
@@ -463,15 +517,16 @@ def get_ai_report_pdf(db: Session = Depends(database.get_db)):
             h1 {{ color: #8b5cf6; border-bottom: 2px solid #8b5cf6; padding-bottom: 10px; }}
             .report-box {{ background: #f9fafb; padding: 20px; border-radius: 8px; border: 1px solid #e5e7eb; }}
             .footer {{ margin-top: 30px; font-size: 10px; text-align: center; color: #9ca3af; }}
+            {REPORT_FACTS_CSS}
         </style>
     </head>
     <body>
-        <h1>Inteligentny Raport Produkcyjny WeldERP</h1>
+        <h1>{title}</h1>
         <div class="report-box">
             {ai_analysis_html}
         </div>
         <div class="footer">
-            Wygenerowano automatycznie przez WeldERP AI • {datetime.now().strftime('%Y-%m-%d %H:%M')}
+            WeldERP • {datetime.now().strftime('%Y-%m-%d %H:%M')}
         </div>
     </body>
     </html>
@@ -484,12 +539,13 @@ def get_ai_report_pdf(db: Session = Depends(database.get_db)):
         content=pdf_bytes,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f"attachment; filename=raport_ai_{datetime.now().strftime('%d_%m_%Y')}.pdf"
+            "Content-Disposition": f"attachment; filename=raport_produkcji_{datetime.now():%d_%m_%Y}.pdf",
+            "X-WeldERP-Report-Mode": "ai" if used_ai else "local",
         }
     )
 
 
-@app.get("/orders/{order_id}/ai-summary")
+@app.get("/orders/{order_id}/ai-summary", dependencies=[Depends(auth.require_user)])
 def generate_order_ai_summary(
         order_id: int,
         db: Session = Depends(database.get_db)
@@ -532,79 +588,43 @@ def generate_order_ai_summary(
     - Zwróć HTML używający wyłącznie: h2, h3, p, ul, li, strong.
     """
 
-    try:
-
-        ai_response = ai_model.generate_content(
-            prompt
-        )
-
-        ai_html = ai_response.text
-
-    except Exception as e:
-
-        ai_html = f"""
-        <p>
-            Błąd generowania AI:
-            {str(e)}
-        </p>
-        """
-
+    steps = [step for part in order.parts for step in part.steps]
+    operations_done = sum(bool(step.is_completed) for step in steps)
+    ai_html, used_ai = report_markup(ai_model, prompt, [
+        ("Klient", order.client_name or "Brak danych"),
+        ("Status", REPORT_STATUS_LABELS.get(order.status, "Brak danych")),
+        ("Termin", order.date_deadline.date() if order.date_deadline else "Brak danych"),
+        ("Wykonane operacje", f"{operations_done} z {len(steps)}"),
+        ("Zatwierdzono jakość", "Tak" if order.is_approved else "Nie"),
+        ("Materiały", "; ".join(order.material_warnings) or "Brak zgłoszonych braków"),
+    ])
+    title = "Raport AI zlecenia" if used_ai else "Podsumowanie zlecenia"
     full_html = f"""
-    <html>
-
-        <head>
-
-            <meta charset="UTF-8">
-
-            <style>
-
-                @page {{
-                    size: A4;
-                    margin: 20mm;
-                }}
-
-                body {{
-                    font-family: DejaVu Sans, sans-serif;
-                    color: #1f2937;
-                    line-height: 1.6;
-                }}
-
-                h1 {{
-                    color: #8b5cf6;
-                    border-bottom: 2px solid #8b5cf6;
-                    padding-bottom: 10px;
-                }}
-
-                .box {{
-                    background: #f9fafb;
-                    border: 1px solid #e5e7eb;
-                    border-radius: 8px;
-                    padding: 20px;
-                }}
-
-            </style>
-
-        </head>
-
-        <body>
-
-            <h1>
-                Podsumowanie AI
-            </h1>
-
-            <div class="box">
-
-                <h2>
-                    Zlecenie:
-                    {order.order_number}
-                </h2>
-
-                {ai_html}
-
-            </div>
-
-        </body>
-
+    <!doctype html>
+    <html lang="pl">
+    <head>
+        <meta charset="UTF-8">
+        <title>{title} — {escape(order.order_number)}</title>
+        <style>
+            @page {{ size: A4; margin: 17mm; }}
+            body {{ margin: 0; font: 10.5pt/1.5 DejaVu Sans, sans-serif; color: #172433; }}
+            header {{ border-bottom: 2pt solid #273b51; padding-bottom: 12pt; margin-bottom: 20pt; }}
+            .brand {{ margin: 0 0 8pt; color: #475569; font-size: 10pt; font-weight: 700; }}
+            h1 {{ margin: 0; font-size: 22pt; line-height: 1.2; }}
+            h2 {{ margin: 16pt 0 5pt; font-size: 14pt; break-after: avoid; }}
+            h3 {{ margin: 12pt 0 5pt; font-size: 11pt; break-after: avoid; }}
+            .order-number {{ color: #475569; margin: 5pt 0 0; font-size: 12pt; overflow-wrap: break-word; }}
+            {REPORT_FACTS_CSS}
+        </style>
+    </head>
+    <body>
+        <header>
+            <p class="brand">WeldERP</p>
+            <h1>{title}</h1>
+            <p class="order-number">{escape(order.order_number)}</p>
+        </header>
+        <main>{ai_html}</main>
+    </body>
     </html>
     """
 
@@ -620,7 +640,8 @@ def generate_order_ai_summary(
 
         headers={
             "Content-Disposition":
-                f"attachment; filename=ai_summary_{order.order_number}.pdf"
+                f"attachment; filename=raport_zlecenia_{order.id}.pdf",
+            "X-WeldERP-Report-Mode": "ai" if used_ai else "local",
         }
     )
 
@@ -698,7 +719,7 @@ def _build_order_ai_data(order: models.Order, generated_at: datetime) -> dict:
     }
 
 
-@app.get("/reports/archive-ai-pdf")
+@app.get("/reports/archive-ai-pdf", dependencies=[Depends(auth.require_user)])
 def get_archive_ai_report(
 
         date_from: Optional[str] = None,
@@ -888,22 +909,14 @@ def get_archive_ai_report(
     h1, h2, h3, p, ul, li, table.
     """
 
-    try:
-
-        ai_response = ai_model.generate_content(
-            prompt
-        )
-
-        ai_html = ai_response.text
-
-    except Exception as e:
-
-        ai_html = f"""
-        <p>
-            Błąd AI:
-            {str(e)}
-        </p>
-        """
+    ai_html, used_ai = report_markup(ai_model, prompt, [
+        ("Liczba zarchiwizowanych zleceń", total_orders),
+        ("Liczba części", len(all_parts)),
+        ("Liczba operacji", total_steps),
+        ("Zrealizowano terminowo", f"{completed_on_time} z {orders_with_timing_data}" if orders_with_timing_data else "Brak danych"),
+        ("Zlecenia bez danych o terminowości", total_orders - orders_with_timing_data),
+    ])
+    title = "Raport archiwum WeldERP AI" if used_ai else "Raport archiwum WeldERP"
 
     # HTML PDF
 
@@ -968,6 +981,8 @@ def get_archive_ai_report(
                     text-align: center;
                 }}
 
+                {REPORT_FACTS_CSS}
+
             </style>
 
         </head>
@@ -975,7 +990,7 @@ def get_archive_ai_report(
         <body>
 
             <h1>
-                Raport Archiwum WeldERP AI
+                {title}
             </h1>
 
             <div class="box">
@@ -1009,7 +1024,7 @@ def get_archive_ai_report(
             <div class="footer">
 
                 Wygenerowano automatycznie przez
-                WeldERP AI •
+                WeldERP •
                 {datetime.now().strftime('%Y-%m-%d %H:%M')}
 
             </div>
@@ -1032,6 +1047,7 @@ def get_archive_ai_report(
         headers={
 
             "Content-Disposition":
-                "attachment; filename=archive_ai_report.pdf"
+                "attachment; filename=raport_archiwum.pdf",
+            "X-WeldERP-Report-Mode": "ai" if used_ai else "local",
         }
     )

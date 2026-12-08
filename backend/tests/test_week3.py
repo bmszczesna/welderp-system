@@ -89,12 +89,12 @@ def test_normalization_is_shared_by_edit_and_production(client, order_payload):
     assert client.put(f"/orders/{order['id']}", json=payload).status_code == 200
     step = client.get(f"/orders/{order['id']}").json()['parts'][0]['steps'][0]
     assert step['material_quantity'] == 2.75 and step['material_unit'] == 'szt'
-    assert client.put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
-    result = client.put(f"/steps/{step['id']}/production-record", json={
+    assert client.for_role("operator").put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
+    result = client.for_role("operator").put(f"/steps/{step['id']}/production-record", json={
         'is_completed': False, 'material_quantity': '3,5', 'material_unit': ' KG '})
     assert result.status_code == 200
     assert result.json()['material_quantity'] == 3.5 and result.json()['material_unit'] == 'kg'
-    assert client.put(f"/steps/{step['id']}/production-record", json={
+    assert client.for_role("operator").put(f"/steps/{step['id']}/production-record", json={
         'is_completed': False, 'material_quantity': -1, 'material_unit': 'kg'}).status_code == 422
 
 
@@ -122,6 +122,19 @@ def test_duplicate_order_on_create_and_edit(client, order_payload):
     payload['order_number'] = first['order_number']
     assert client.put(f"/orders/{second['id']}", json=payload).status_code == 400
     assert client.get(f"/orders/{second['id']}").json()['order_number'] == 'INNY'
+
+
+def test_stale_order_form_cannot_overwrite_a_newer_edit(client, order_payload):
+    order = create(client, order_payload)
+    path = f"/orders/{order['id']}"
+    first = {**edit(order), 'expected_version': order['edit_version'], 'client_name': 'Nowy klient'}
+    stale = {**edit(order), 'expected_version': order['edit_version'], 'client_name': 'Stary klient'}
+
+    updated = client.put(path, json=first)
+    assert updated.status_code == 200
+    assert updated.json()['edit_version'] == order['edit_version'] + 1
+    assert client.put(path, json=stale).status_code == 409
+    assert client.get(path).json()['client_name'] == 'Nowy klient'
 
 
 def test_same_named_parts_use_unique_mapping(client, order_payload):
@@ -175,7 +188,7 @@ def test_edit_preserves_identity_pdf_and_missing_flag(client, order_payload):
     order = create(client, order_payload)
     part_id = order['parts'][0]['id']
     pdf = upload(client, part_id).json()
-    assert client.put(f'/parts/{part_id}/material-missing').status_code == 200
+    assert client.for_role("operator").put(f'/parts/{part_id}/material-missing').status_code == 200
     payload = edit(order)
     payload['client_name'] = 'Poprawiony klient'
     assert client.put(f"/orders/{order['id']}", json=payload).status_code == 200
@@ -188,9 +201,9 @@ def test_edit_preserves_identity_pdf_and_missing_flag(client, order_payload):
 def test_edit_keeps_production_record_and_step_order(client, order_payload):
     order_payload['parts'][0]['steps'].append({'step_name': 'Kontrola'})
     order = create(client, order_payload)
-    assert client.put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
+    assert client.for_role("operator").put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
     step_id = order['parts'][0]['steps'][0]['id']
-    result = client.put(f'/steps/{step_id}/production-record', json={
+    result = client.for_role("operator").put(f'/steps/{step_id}/production-record', json={
         'is_completed': True, 'production_notes': 'Wykonano', 'material_quantity': '2,5',
         'material_unit': 'KG', 'completed_by': 'Operator'})
     assert result.status_code == 200
@@ -235,13 +248,14 @@ def test_removed_part_removes_its_pdf(client, order_payload):
 def test_material_rollback_and_history(client, order_payload):
     order = create(client, order_payload)
     order_id, part_id = order['id'], order['parts'][0]['id']
-    assert client.put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 200
-    assert client.put(f'/parts/{part_id}/material-missing?missing=true').json()['order_status'] == 'IN_QUEUE'
-    for status in ['IN_PROGRESS', 'QUALITY_CHECK', 'COMPLETED', 'ARCHIVED']:
-        assert client.put(f'/orders/{order_id}/status?status={status}').status_code == 400
-    assert client.put(f'/parts/{part_id}/material-missing?missing=false').status_code == 200
+    assert client.for_role("operator").put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 200
+    assert client.for_role("operator").put(f'/parts/{part_id}/material-missing?missing=true').json()['order_status'] == 'IN_QUEUE'
+    for status, role in [('IN_PROGRESS', 'operator'), ('QUALITY_CHECK', 'operator'),
+                         ('COMPLETED', 'quality'), ('ARCHIVED', 'manager')]:
+        assert client.for_role(role).put(f'/orders/{order_id}/status?status={status}').status_code == 400
+    assert client.for_role("operator").put(f'/parts/{part_id}/material-missing?missing=false').status_code == 200
     assert client.get(f'/orders/{order_id}').json()['status'] == 'IN_QUEUE'
-    assert client.put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 200
+    assert client.for_role("operator").put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 200
     events = client.get(f'/orders/{order_id}/history').json()
     assert [e['to_status'] for e in events] == ['IN_QUEUE', 'IN_PROGRESS', 'IN_QUEUE', 'IN_PROGRESS']
     assert 'Brak materiału' in events[2]['reason']
@@ -252,18 +266,18 @@ def test_full_pipeline_completion_and_archive(client, order_payload):
     order_id, part_id = order['id'], order['parts'][0]['id']
     step_id = order['parts'][0]['steps'][0]['id']
     assert upload(client, part_id).status_code == 201
-    assert client.put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 200
-    assert client.put(f'/steps/{step_id}/production-record', json={
+    assert client.for_role("operator").put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 200
+    assert client.for_role("operator").put(f'/steps/{step_id}/production-record', json={
         'is_completed': True, 'material_quantity': '1,5', 'material_unit': ' KG ', 'completed_by': ' Operator '}).status_code == 200
-    assert client.put(f'/parts/{part_id}/material-usage', json={
+    assert client.for_role("operator").put(f'/parts/{part_id}/material-usage', json={
         'material_quantity': '1,5', 'material_unit': 'kg'}).status_code == 200
-    assert client.put(f'/orders/{order_id}/status?status=QUALITY_CHECK').status_code == 200
-    assert client.put(f'/orders/{order_id}/status?status=COMPLETED').status_code == 400
-    assert client.put(f'/orders/{order_id}/approve').status_code == 200
-    assert client.put(f'/orders/{order_id}/status?status=COMPLETED').status_code == 200
+    assert client.for_role("operator").put(f'/orders/{order_id}/status?status=QUALITY_CHECK').status_code == 200
+    assert client.for_role("quality").put(f'/orders/{order_id}/status?status=COMPLETED').status_code == 400
+    assert client.for_role("quality").put(f'/orders/{order_id}/approve').status_code == 200
+    assert client.for_role("quality").put(f'/orders/{order_id}/status?status=COMPLETED').status_code == 200
     completed = client.get(f'/orders/{order_id}').json()
     assert completed['completed_at'] is not None
-    assert client.put(f'/parts/{part_id}/material-missing').status_code == 400
+    assert client.for_role("operator").put(f'/parts/{part_id}/material-missing').status_code == 400
     assert client.put(f'/orders/{order_id}', json=edit(order)).status_code == 400
     assert client.put(f'/orders/{order_id}/status?status=ARCHIVED').status_code == 200
     assert client.get(f'/orders/{order_id}').json()['completed_at'] == completed['completed_at']
@@ -302,6 +316,7 @@ def test_registration_and_password_spaces(client):
     assert client.post('/login/', json={'username': 'operator', 'password': account['password'].strip()}).status_code == 401
 
 
+@pytest.mark.usefixtures('authenticated_client')
 def test_optional_ai_does_not_block_startup(client):
     assert client.get('/health').status_code == 200
     response = client.get('/reports/ai-pdf')

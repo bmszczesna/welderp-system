@@ -1,5 +1,12 @@
 """Regression tests use the isolated client fixture, never the user's database."""
 
+import pytest
+from sqlalchemy.orm import Session
+
+from backend import models
+
+pytestmark = pytest.mark.usefixtures('authenticated_client')
+
 
 def test_get_orders(client):
     response = client.get('/orders/')
@@ -24,10 +31,20 @@ def test_invalid_status(client, order_payload):
     assert client.get(f'/orders/{order_id}').json()['status'] == 'IN_QUEUE'
 
 
-def test_add_operator(client):
-    response = client.post('/operators/', params={'name': 'Operator'})
-    assert response.status_code == 200
-    assert client.get('/operators/').json() == [{'id': response.json()['id'], 'name': 'Operator'}]
+def test_operator_directory_uses_account_roles(client, db_engine):
+    with Session(db_engine) as db:
+        db.add(models.Operator(name='Dawny operator'))
+        db.commit()
+    assert client.post('/register/', json={
+        'username': 'ada', 'password': 'hasło', 'full_name': 'Ada Nowak',
+    }).status_code == 201
+    staff = client.get('/auth/staff').json()
+    ada = next(user for user in staff if user['username'] == 'ada')
+    directory = client.get('/operators/').json()
+    assert {'id': ada['id'], 'name': 'Ada Nowak', 'username': 'ada'} in directory
+    assert all(account['name'] != 'Dawny operator' for account in directory)
+    assert client.put(f"/auth/staff/{ada['id']}/role", json={'role': 'quality'}).status_code == 200
+    assert all(account['username'] != 'ada' for account in client.get('/operators/').json())
 
 
 def test_sql_injection_login(client):
@@ -36,11 +53,34 @@ def test_sql_injection_login(client):
     assert response.status_code == 401 and 'logged_in' not in response.cookies
 
 
-def test_sql_injection_in_operator_name(client):
-    name = "Robert'); DROP TABLE operators;--"
-    assert client.post('/operators/', params={'name': name}).status_code == 200
-    assert client.get('/operators/').json()[0]['name'] == name
-    assert client.post('/operators/', params={'name': 'Kolejny'}).status_code == 200
+def test_order_assignments_use_accounts_and_preserve_legacy_names(client, order_payload, db_engine):
+    assert client.post('/register/', json={
+        'username': 'ada', 'password': 'hasło', 'full_name': 'Ada Nowak',
+    }).status_code == 201
+    for entity in (order_payload, order_payload['parts'][0], order_payload['parts'][0]['steps'][0]):
+        entity['operator'] = 'ada'
+    response = client.post('/orders/', json=order_payload)
+    assert response.status_code == 201, response.text
+    order_id = response.json()['order_id']
+    order_url = f'/orders/{order_id}'
+    order = client.get(order_url).json()
+    part = order['parts'][0]
+    step = part['steps'][0]
+    for entity in (order, part, step):
+        assert entity['operator'] == 'ada'
+        assert entity['operator_display'] == 'Ada Nowak'
+    assert client.put(f'{order_url}/operator', params={'operator_name': 'brak-konta'}).status_code == 422
+
+    with Session(db_engine) as db:
+        db.get(models.Order, order_id).operator = 'Dawny operator'
+        db.commit()
+    order_payload['operator'] = 'Dawny operator'
+    order_payload.pop('date_received')
+    order_payload['parts'][0]['id'] = part['id']
+    order_payload['parts'][0]['steps'][0]['id'] = step['id']
+    response = client.put(order_url, json=order_payload)
+    assert response.status_code == 200, response.text
+    assert client.get(order_url).json()['operator_display'] == 'Dawny operator'
 
 
 def test_xss_in_order_creation(client, order_payload):

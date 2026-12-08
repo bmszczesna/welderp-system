@@ -117,6 +117,23 @@ class StepCompletion(InputModel):
     is_completed: bool
 
 
+class OrderCorrection(InputModel):
+    part_id: Identifier | None = None
+    part_ids: Annotated[list[Identifier], Field(min_length=1)] | None = None
+    all_parts: bool = False
+    reason: str = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if sum((self.part_id is not None, self.part_ids is not None, self.all_parts)) != 1:
+            raise ValueError("Wybierz części albo całe zlecenie do poprawy")
+        return self
+
+
+class UserRoleUpdate(InputModel):
+    role: Literal["operator", "quality"]
+
+
 class PartCreate(MaterialAmount):
     part_name: Name
     material: Optional[str] = Field(default=None, max_length=255)
@@ -186,6 +203,7 @@ class OrderUpdate(InputModel):
     date_deadline: datetime
     operator: Optional[str] = Field(default=None, max_length=255)
     parts: list[PartUpdate] = Field(min_length=1)
+    expected_version: Optional[Annotated[int, Field(strict=True, ge=0)]] = None
 
     @field_validator("date_deadline")
     @classmethod
@@ -217,6 +235,7 @@ class StepResponse(ORMResponse):
     step_name: str
     position: int = 0
     operator: Optional[str] = None
+    operator_display: Optional[str] = None
     is_completed: bool = False
     completed_by: Optional[str] = None
     completed_at: Optional[datetime] = None
@@ -245,6 +264,7 @@ class PartResponse(ORMResponse):
     material_unit: Optional[str] = None
     material_usage_version: int = 0
     operator: Optional[str] = None
+    operator_display: Optional[str] = None
     steps: list[StepResponse] = Field(default_factory=list)
     pdfs: list[PDFResponse] = Field(default_factory=list)
 
@@ -264,6 +284,7 @@ class OrderResponse(ORMResponse):
     status: OrderStatus
     is_approved: bool = False
     needs_correction: bool = False
+    edit_version: int = 0
     materials_ready: bool = True
     material_warnings: list[str] = Field(default_factory=list)
     date_received: Optional[datetime] = None
@@ -271,6 +292,7 @@ class OrderResponse(ORMResponse):
     status_changed_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     operator: Optional[str] = None
+    operator_display: Optional[str] = None
     parts: list[PartResponse]
 
     status_events: list[StatusEventResponse] = Field(default_factory=list)
@@ -318,6 +340,7 @@ class LoginRequest(InputModel):
 
 class RegisterRequest(LoginRequest):
     full_name: Name
+    role: Literal["operator", "quality"] = "operator"
 
     @field_validator("full_name", mode="before")
     @classmethod

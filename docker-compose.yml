@@ -32,7 +32,7 @@ services:
     environment:
       - DATABASE_URL=postgresql://welderp_user:welderp_password@db:5432/welderp_db
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
-      - GEMINI_MODEL=${GEMINI_MODEL:-models/gemini-3-flash-preview}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
       - MAX_PDF_BYTES=${MAX_PDF_BYTES:-10485760}
 
 volumes:

@@ -5,7 +5,7 @@ Local SQLite: python -m backend.seed_demo (automatic SQLite backup).
 """
 import argparse
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 import sqlite3
@@ -13,18 +13,28 @@ import sqlite3
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend import database, models, settings
+from backend import auth, database, material_usage, models, order_service, reservations, settings
 from backend.migrations import initialize_database
 from backend.models import OrderStatus as Status
-from backend.schemas import OrderCreate
+from backend.schemas import OrderCreate, PartMaterialUsage
 
 
 PREFIX = "DEMO/"
 OPERATORS = (
-    "Jan Majewski (DEMO)", "Piotr Kowalik (DEMO)",
-    "Tomasz Baran (DEMO)", "Marek Kurek (DEMO)",
-    "Anna Wrona (DEMO)", "Katarzyna Lis (DEMO)",
-    "Adam Sobczak (DEMO)", "Ewa Wilk (DEMO)",
+    ("operator_demo", "Jan Majewski"),
+    ("piotr.kowalik.demo", "Piotr Kowalik"),
+    ("tomasz.baran.demo", "Tomasz Baran"),
+    ("marek.kurek.demo", "Marek Kurek"),
+    ("anna.wrona.demo", "Anna Wrona"),
+    ("katarzyna.lis.demo", "Katarzyna Lis"),
+    ("adam.sobczak.demo", "Adam Sobczak"),
+    ("ewa.wilk.demo", "Ewa Wilk"),
+)
+DEMO_ACCOUNTS = (
+    ("kierownik_demo", "Paweł Zieliński", "manager", "KierownikDemo123!", "Kierownik demonstracyjny"),
+    ("kontrola_demo", "Magdalena Cieślak", "quality", "KontrolaDemo123!", "Kontrola jakości demonstracyjna"),
+    *((login, name, "operator", "OperatorDemo123!", "Operator demonstracyjny" if login == "operator_demo" else None)
+      for login, name in OPERATORS),
 )
 CLIENTS = (
     "MetalForma (DEMO)", "StalProjekt (DEMO)", "TechRam (DEMO)",
@@ -94,6 +104,16 @@ SCENARIOS = (
     Scenario(Status.IN_QUEUE, -8, 5, no_status_date=True),
 )
 
+PRESENTATION_OPERATORS = (OPERATORS[0], OPERATORS[4])
+PRESENTATION_SCENARIOS = (
+    (0, SCENARIOS[0]),
+    (1, SCENARIOS[1]),
+    (4, SCENARIOS[4]),
+    (10, replace(SCENARIOS[10], approved=False)),
+    (12, SCENARIOS[12]),
+    (14, SCENARIOS[14]),
+)
+
 
 def moment(reference, days, hour=9):
     return datetime.combine(reference + timedelta(days=days), time(hour))
@@ -120,7 +140,7 @@ def history_for(spec, reference):
     return events
 
 
-def build_order(index, spec, reference):
+def build_order(index, spec, reference, *, operators=OPERATORS):
     events = history_for(spec, reference)
     start = events[1][1] if len(events) > 1 else (
         events[0][1] if events else moment(reference, spec.received)
@@ -142,7 +162,7 @@ def build_order(index, spec, reference):
     done = 0
     for part_index in range(2):
         name, material, quantity, unit, steps = PARTS[((index % 4) * 2 + part_index)]
-        part_operator = OPERATORS[(index + part_index) % len(OPERATORS)]
+        part_operator, operator_name = operators[(index + part_index) % len(operators)]
         records = []
         for step_index, step_name in enumerate(steps):
             ordinal = part_index * 3 + step_index
@@ -152,7 +172,7 @@ def build_order(index, spec, reference):
                 done += 1
                 record.update(
                     completed_at=start + (stop - start) * done / (spec.finished_steps + 1),
-                    completed_by=part_operator,
+                    completed_by=operator_name,
                     production_notes="Dane demonstracyjne. Operacja wykonana zgodnie z kartą.",
                 )
                 if step_index == 0:
@@ -174,7 +194,7 @@ def build_order(index, spec, reference):
     payload = OrderCreate(
         order_number=f"{PREFIX}{index + 1:03d}", client_name=CLIENTS[index % len(CLIENTS)],
         date_received=moment(reference, spec.received), date_deadline=moment(reference, spec.deadline, 17),
-        operator=OPERATORS[index % len(OPERATORS)], parts=parts,
+        operator=operators[index % len(operators)][0], parts=parts,
     )
     order = models.Order(**payload.model_dump(exclude={"parts"}), status=spec.status,
                          is_approved=spec.approved, needs_correction=spec.correction,
@@ -199,9 +219,51 @@ def build_order(index, spec, reference):
     return order
 
 
-def seed_demo(engine, reference_date=None):
+def seed_demo_accounts(engine, *, presentation=False):
+    """Create missing demo accounts and link existing demo assignments."""
+    added = renamed = linked = 0
+    with Session(engine) as db, db.begin():
+        auth.lock_registration(db)
+        reservations.lock_inventory(db)
+        operator_logins = {login for login, _ in PRESENTATION_OPERATORS}
+        demo_accounts = [account for account in DEMO_ACCOUNTS
+                         if not presentation or account[2] != "operator" or account[0] in operator_logins]
+        logins = [login for login, *_ in demo_accounts]
+        accounts = {user.username: user for user in
+                    db.scalars(select(models.User).where(models.User.username.in_(logins)))}
+        for login, name, role, password, old_name in demo_accounts:
+            account = accounts.get(login)
+            if account is None:
+                db.add(models.User(username=login, full_name=name, role=role,
+                                   hashed_password=models.pwd_context.hash(password)))
+                added += 1
+            elif account.full_name == old_name and account.role == role:
+                account.full_name = name
+                renamed += 1
+
+        legacy_names = {f"{name} (DEMO)": login for login, name in OPERATORS
+                        if login in logins and (login not in accounts or accounts[login].role == "operator")}
+        orders = order_service.order_query(db).filter(models.Order.order_number.like(PREFIX + "%"))
+        for order in orders:
+            entities = [order, *order.parts, *(step for part in order.parts for step in part.steps)]
+            changed = False
+            for entity in entities:
+                login = legacy_names.get(entity.operator)
+                if login:
+                    entity.operator = login
+                    linked += 1
+                    changed = True
+            if changed:
+                order.edit_version += 1
+    return {"added_accounts": added, "renamed_accounts": renamed, "linked_assignments": linked}
+
+
+def seed_demo(engine, reference_date=None, *, include_legacy_account=True, presentation=False):
     reference = reference_date or datetime.now(timezone.utc).date()
-    added = skipped = added_operators = 0
+    account_changes = seed_demo_accounts(engine, presentation=presentation)
+    scenarios = PRESENTATION_SCENARIOS if presentation else enumerate(SCENARIOS)
+    operators = PRESENTATION_OPERATORS if presentation else OPERATORS
+    added = skipped = 0
     with Session(engine) as db, db.begin():
 
         # --- KONTO DEMONSTRACYJNE ---
@@ -209,7 +271,7 @@ def seed_demo(engine, reference_date=None):
         existing_user = db.scalars(
             select(models.User).where(models.User.username == demo_username)
         ).first()
-        if not existing_user:
+        if include_legacy_account and not existing_user:
             demo_user = models.User(
                 username=demo_username,
                 full_name="Demo User",
@@ -220,39 +282,27 @@ def seed_demo(engine, reference_date=None):
             print(f"Utworzono domyślne konto demo: {demo_username} / demo123")
         # --------------------------------------
 
-        names = set(db.scalars(select(models.Operator.name)))
-        for name in OPERATORS:
-            if name not in names:
-                db.add(models.Operator(name=name))
-                added_operators += 1
         numbers = set(db.scalars(select(models.Order.order_number)))
-        for index, spec in enumerate(SCENARIOS):
+        for index, spec in scenarios:
             number = f"{PREFIX}{index + 1:03d}"
             if number in numbers:
                 skipped += 1
                 continue
-            db.add(build_order(index, spec, reference))
+            db.add(build_order(index, spec, reference, operators=operators))
             added += 1
-    return {"added_orders": added, "skipped_orders": skipped, "added_operators": added_operators}
+    return {**account_changes, "added_orders": added, "skipped_orders": skipped}
 
 
-def seed_warehouse_demo(engine, reference_date=None):
-    """Optional complete demo: role accounts, stock and explicit sample order plans."""
+def seed_warehouse_demo(engine, reference_date=None, *, presentation=False):
+    """Add demo stock and sample order plans."""
     from decimal import Decimal
     from backend import warehouse
     from backend.schemas import normalize_unit
     reference = reference_date or datetime.now(timezone.utc).date()
     initial = {('S235JR','kg'): ('100','20'), ('S235JR','szt'): ('20','5'),
-               ('S235JR','m'): ('10','3'), ('AISI 304','m'): ('8','2'),
+               ('S235JR','m'): ('10','3'), ('AISI 304','m'): ('0' if presentation else '8','2'),
                ('AISI 304','szt'): ('10','2'), ('S355','m2'): ('5','2'), ('S355','kg'): ('80','20')}
     with Session(engine, expire_on_commit=False) as db:
-        for username, password, full_name, role in [
-            ('kierownik_demo','KierownikDemo123!','Kierownik demonstracyjny','manager'),
-            ('operator_demo','OperatorDemo123!','Operator demonstracyjny','operator')]:
-            if not db.scalar(select(models.User).where(models.User.username == username)):
-                db.add(models.User(username=username, full_name=full_name, role=role,
-                                   hashed_password=models.pwd_context.hash(password)))
-        db.commit()
         materials = {}
         for (name, unit), (amount, minimum) in initial.items():
             item = db.scalar(select(models.WarehouseMaterial).where(
@@ -264,6 +314,7 @@ def seed_warehouse_demo(engine, reference_date=None):
         templates = {(name, material): (Decimal(quantity.replace(',','.')), normalize_unit(unit))
                      for name, material, quantity, unit, _ in PARTS}
         planned = 0
+        planned_parts = set()
         for order in db.scalars(select(models.Order).where(models.Order.order_number.like('DEMO/%'),
                 models.Order.status.notin_([Status.COMPLETED, Status.ARCHIVED]))):
             for part in order.parts:
@@ -272,12 +323,25 @@ def seed_warehouse_demo(engine, reference_date=None):
                     quantity, unit = template
                     part.warehouse_material_id = materials[(part.material, unit)].id
                     part.planned_quantity = quantity
+                    planned_parts.add(part.id)
                     planned += 1
         note = '[DEMO] Planowana dostawa stali'
         if not db.scalar(select(models.WarehouseDelivery).where(models.WarehouseDelivery.note == note)):
             db.add(models.WarehouseDelivery(material_id=materials[('S355','kg')].id, quantity=Decimal('10'),
                 expected_on=reference+timedelta(days=2), status='ordered', note=note))
         warehouse.reservations.synchronize(db)
+        if presentation:
+            order = db.scalar(select(models.Order).where(
+                models.Order.order_number == "DEMO/011", models.Order.status == Status.QUALITY_CHECK))
+            if (order is not None and not order.is_approved and order.parts
+                    and all(part.id in planned_parts for part in order.parts)):
+                # Reconcile the sample production before the quality inspector takes over.
+                order.status = Status.IN_PROGRESS
+                for part in order.parts:
+                    quantity, unit = templates[(part.part_name, part.material)]
+                    material_usage.reconcile(db, part.id, PartMaterialUsage(
+                        material_quantity=quantity, material_unit=unit), username=part.operator)
+                order.status = Status.QUALITY_CHECK
         db.commit()
     return {'material_positions': len(materials), 'new_part_plans': planned}
 
@@ -299,8 +363,14 @@ def backup_sqlite(engine):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backup-file", type=Path, help="Existing PostgreSQL pg_dump created before this command")
-    parser.add_argument("--with-warehouse", action="store_true", help="Add manager/operator demo accounts, stock and planned requirements")
+    parser.add_argument("--with-warehouse", action="store_true", help="Add demo stock and planned requirements")
+    parser.add_argument("--without-legacy-account", action="store_true", help="Seed only the role-specific demo accounts")
+    parser.add_argument("--accounts-only", action="store_true", help="Update demo accounts and existing demo assignments")
+    parser.add_argument("--presentation", action="store_true", help="Load the compact presentation dataset")
     args = parser.parse_args()
+    if args.accounts_only:
+        print(seed_demo_accounts(database.engine))
+        return
     if database.engine.dialect.name == "sqlite":
         backup = backup_sqlite(database.engine)
     else:
@@ -313,9 +383,10 @@ def main():
     if backup:
         print(f"Backup: {backup}")
     initialize_database(database.engine)
-    print(seed_demo(database.engine))
-    if args.with_warehouse:
-        print(seed_warehouse_demo(database.engine))
+    print(seed_demo(database.engine, include_legacy_account=not (args.without_legacy_account or args.presentation),
+                    presentation=args.presentation))
+    if args.with_warehouse or args.presentation:
+        print(seed_warehouse_demo(database.engine, presentation=args.presentation))
     with Session(database.engine) as db:
         orders = list(db.scalars(select(models.Order).where(models.Order.order_number.like(PREFIX + "%"))))
         print("Demo orders:", len(orders))

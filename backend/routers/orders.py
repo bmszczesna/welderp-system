@@ -3,9 +3,9 @@ from sqlalchemy.orm import Session
 
 from backend import auth, database, file_storage, models, order_service as service, settings, warehouse, reservations
 from backend.models import OrderStatus
-from backend.schemas import MATERIAL_UNITS, OrderCreate, OrderResponse, OrderUpdate, StatusEventResponse
+from backend.schemas import MATERIAL_UNITS, OrderCorrection, OrderCreate, OrderResponse, OrderUpdate, StatusEventResponse
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(auth.require_user)])
 
 
 @router.get("/metadata/material-units", tags=["Dane produkcyjne"])
@@ -14,7 +14,7 @@ def material_units():
 
 
 @router.post("/orders/", status_code=201, tags=["Zlecenia"])
-def create_order(payload: OrderCreate, db: Session = Depends(database.get_db), user=Depends(auth.optional_user)):
+def create_order(payload: OrderCreate, db: Session = Depends(database.get_db), user=Depends(auth.require_manager)):
     order = service.create_order(db, payload, user)
     return {"message": "Zlecenie utworzone", "order_id": order.id,
             "order_number": order.order_number, "parts": service.created_parts(order, payload),
@@ -23,12 +23,12 @@ def create_order(payload: OrderCreate, db: Session = Depends(database.get_db), u
 
 @router.get("/orders/", response_model=list[OrderResponse], tags=["Zlecenia"])
 def get_orders(db: Session = Depends(database.get_db)):
-    return service.order_query(db).order_by(models.Order.id).all()
+    return service.with_operator_names(db, service.order_query(db).order_by(models.Order.id).all())
 
 
 @router.get("/orders/{order_id}", response_model=OrderResponse, tags=["Zlecenia"])
 def get_order(order_id: int, db: Session = Depends(database.get_db)):
-    return service.get_order(db, order_id)
+    return service.with_operator_names(db, [service.get_order(db, order_id)])[0]
 
 
 @router.get("/orders/{order_id}/history", response_model=list[StatusEventResponse], tags=["Zlecenia"])
@@ -37,30 +37,40 @@ def order_history(order_id: int, db: Session = Depends(database.get_db)):
 
 
 @router.put("/orders/{order_id}", tags=["Zlecenia"])
-def update_order(order_id: int, payload: OrderUpdate, db: Session = Depends(database.get_db), user=Depends(auth.optional_user)):
+def update_order(order_id: int, payload: OrderUpdate, db: Session = Depends(database.get_db), user=Depends(auth.require_manager)):
     reservations.lock_inventory(db)
     order = service.get_order(db, order_id)
     paths = service.update_order(db, order, payload, user)
     file_storage.remove_files(paths)
-    return {"message": "Zlecenie zaktualizowane", "order_id": order.id,
+    return {"message": "Zlecenie zaktualizowane", "order_id": order.id, "edit_version": order.edit_version,
             "parts": service.created_parts(order, payload), "materials_ready": order.materials_ready,
             "material_warnings": order.material_warnings}
 
 
 @router.put("/orders/{order_id}/status", tags=["Zlecenia"])
-def update_status(order_id: int, status: str, db: Session = Depends(database.get_db)):
-    reservations.lock_inventory(db)
-    order = service.get_order(db, order_id)
+def update_status(order_id: int, status: str, db: Session = Depends(database.get_db), user=Depends(auth.require_user)):
     try:
         target = OrderStatus(status)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Nieprawidłowy status") from exc
+    if target == OrderStatus.ARCHIVED:
+        auth.manager(user)
+    elif target == OrderStatus.COMPLETED:
+        auth.require_quality(user)
+    else:
+        auth.require_operator(user)
+    reservations.lock_inventory(db)
+    order = service.get_order(db, order_id)
+    if target == OrderStatus.QUALITY_CHECK and order.operator and order.operator != user.username:
+        raise HTTPException(status_code=403, detail="Do kontroli jakości przekazuje operator przypisany do zlecenia")
     if target != order.status:
         if target == OrderStatus.ARCHIVED:
             if order.status != OrderStatus.COMPLETED:
                 raise HTTPException(status_code=400, detail="Można archiwizować tylko zakończone zlecenia")
         else:
             service.editable(order)
+        if order.status == OrderStatus.QUALITY_CHECK and target in (OrderStatus.IN_QUEUE, OrderStatus.IN_PROGRESS):
+            raise HTTPException(status_code=400, detail="Do realizacji można wrócić po decyzji kontroli jakości")
         if target != OrderStatus.IN_QUEUE:
             service.ensure_material_available(db, order)
         if target == OrderStatus.QUALITY_CHECK:
@@ -72,13 +82,11 @@ def update_status(order_id: int, status: str, db: Session = Depends(database.get
                 raise HTTPException(status_code=400, detail="Wymagane jest zatwierdzenie jakości przed zakończeniem")
             service.ensure_production_finished(order)
         service.change_status(db, order, target, "Zmiana statusu na tablicy Kanban")
-        if target == OrderStatus.IN_PROGRESS:
-            order.needs_correction = False
         service.commit(db)
     return {"message": "Status zaktualizowany", "status": order.status.value}
 
 
-@router.delete("/orders/{order_id}", tags=["Zlecenia"])
+@router.delete("/orders/{order_id}", tags=["Zlecenia"], dependencies=[Depends(auth.require_manager)])
 def delete_order(order_id: int, db: Session = Depends(database.get_db)):
     reservations.lock_inventory(db)
     order = service.get_order(db, order_id)
@@ -93,16 +101,19 @@ def delete_order(order_id: int, db: Session = Depends(database.get_db)):
     return {"message": "Zlecenie usunięte"}
 
 
-@router.put("/orders/{order_id}/operator", tags=["Zlecenia"])
+@router.put("/orders/{order_id}/operator", tags=["Zlecenia"], dependencies=[Depends(auth.require_manager)])
 def assign_operator(order_id: int, operator_name: str, db: Session = Depends(database.get_db)):
+    reservations.lock_inventory(db)
     order = service.get_order(db, order_id)
     service.editable(order)
-    order.operator = operator_name.strip() or None
+    logins = {account.username for account in service.operator_accounts(db)}
+    order.operator = service.operator_value(operator_name.strip() or None, logins, order.operator)
+    order.edit_version += 1
     service.commit(db)
     return {"message": "Operator przypisany"}
 
 
-@router.put("/orders/{order_id}/approve", tags=["Zlecenia"])
+@router.put("/orders/{order_id}/approve", tags=["Zlecenia"], dependencies=[Depends(auth.require_quality)])
 def approve_order(order_id: int, db: Session = Depends(database.get_db)):
     reservations.lock_inventory(db)
     order = service.get_order(db, order_id)
@@ -115,25 +126,43 @@ def approve_order(order_id: int, db: Session = Depends(database.get_db)):
     return {"message": "Zlecenie zatwierdzone"}
 
 
-@router.put("/orders/{order_id}/needs-correction", tags=["Zlecenia"])
-def needs_correction(order_id: int, db: Session = Depends(database.get_db)):
+@router.put("/orders/{order_id}/needs-correction", tags=["Zlecenia"], dependencies=[Depends(auth.require_quality)])
+def needs_correction(order_id: int, payload: OrderCorrection | None = None, db: Session = Depends(database.get_db)):
     reservations.lock_inventory(db)
     order = service.get_order(db, order_id)
     if order.status != OrderStatus.QUALITY_CHECK:
         raise HTTPException(status_code=400, detail="Zlecenie musi być w kontroli jakości")
+    parts = order.parts
+    reason = "Wynik kontroli jakości: do poprawy"
+    if payload is not None:
+        scope = "Całe zlecenie"
+        if not payload.all_parts:
+            selected_ids = set(payload.part_ids) if payload.part_ids is not None else {payload.part_id}
+            parts = [part for part in parts if part.id in selected_ids]
+            if len(parts) != len(selected_ids):
+                raise HTTPException(status_code=422, detail="Co najmniej jedna wskazana część nie należy do tego zlecenia")
+            scope = ", ".join(part.part_name for part in parts)
+        reason = f"Do poprawy: {scope} — {payload.reason}"
+    for part in parts:
+        for step in part.steps:
+            step.is_completed = False
+            step.completed_by = None
+            step.completed_at = None
     order.is_approved, order.needs_correction = False, True
-    service.change_status(db, order, OrderStatus.IN_QUEUE, "Wynik kontroli jakości: do poprawy")
+    service.change_status(db, order, OrderStatus.IN_QUEUE, reason)
     service.commit(db)
     return {"message": "Zlecenie przeniesione do oczekujących", "status": order.status.value}
 
 
-@router.put("/parts/{part_id}/material-missing", tags=["Dane produkcyjne"])
+@router.put("/parts/{part_id}/material-missing", tags=["Dane produkcyjne"], dependencies=[Depends(auth.require_operator)])
 def material_missing(part_id: int, missing: bool = True, db: Session = Depends(database.get_db)):
     reservations.lock_inventory(db)
     part = db.get(models.OrderPart, part_id)
     if part is None:
         raise HTTPException(status_code=404, detail="Nie znaleziono części")
     service.editable(part.owner)
+    if part.owner.status == OrderStatus.QUALITY_CHECK:
+        raise HTTPException(status_code=400, detail="Najpierw kontroler musi zwrócić zlecenie do poprawy")
     part.material_missing = missing
     if missing:
         part.owner.is_approved = False
@@ -143,7 +172,7 @@ def material_missing(part_id: int, missing: bool = True, db: Session = Depends(d
             "material_missing": part.material_missing, "order_status": part.owner.status.value}
 
 
-@router.post("/parts/{part_id}/upload-pdf", status_code=201, tags=["Dokumentacja PDF"])
+@router.post("/parts/{part_id}/upload-pdf", status_code=201, tags=["Dokumentacja PDF"], dependencies=[Depends(auth.require_manager)])
 async def upload_pdf(part_id: int, file: UploadFile = File(...), db: Session = Depends(database.get_db)):
     part = db.get(models.OrderPart, part_id)
     if part is None:
@@ -160,7 +189,7 @@ async def upload_pdf(part_id: int, file: UploadFile = File(...), db: Session = D
     return {"message": "Plik dodany", "id": pdf.id, "file_name": pdf.file_name, "url": pdf.url}
 
 
-@router.delete("/parts/pdf/{pdf_id}", tags=["Dokumentacja PDF"])
+@router.delete("/parts/pdf/{pdf_id}", tags=["Dokumentacja PDF"], dependencies=[Depends(auth.require_manager)])
 def delete_pdf(pdf_id: int, db: Session = Depends(database.get_db)):
     pdf = db.get(models.PartPDF, pdf_id)
     if pdf is None:

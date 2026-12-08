@@ -1,13 +1,13 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from backend import auth, database, material_usage, models, order_service as service, reservations
 from backend.models import OrderStatus
 from backend.schemas import PartMaterialUsage, StepCompletion, StepProductionRecord
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(auth.require_user)])
 
 
 def get_step(db, step_id):
@@ -20,17 +20,20 @@ def get_step(db, step_id):
     return step
 
 
-def get_active_step(db, step_id):
-    step = get_step(db, step_id)
-    order = step.owner_part.owner
-    service.ensure_material_available(db, order)
-    if order.status != OrderStatus.IN_PROGRESS:
-        raise HTTPException(status_code=400, detail="Wykonanie operacji zapisuje się podczas realizacji zlecenia")
-    return step
+def require_assigned_operator(step, user):
+    auth.require_operator(user)
+    part = step.owner_part
+    assigned = step.operator or part.operator or part.owner.operator
+    if assigned and assigned != user.username:
+        raise HTTPException(status_code=403, detail="Tę operację może zmienić przypisany operator")
 
 
-def set_completion(db, step, completed):
+def set_completion(db, step, completed, user):
     order = step.owner_part.owner
+    if order.status == OrderStatus.QUALITY_CHECK and not completed:
+        auth.require_quality(user)
+    else:
+        require_assigned_operator(step, user)
     service.editable(order)
     if completed:
         service.ensure_material_available(db, order)
@@ -42,7 +45,7 @@ def set_completion(db, step, completed):
     order.is_approved = False
     if completed:
         step.completed_at = datetime.utcnow()
-        step.completed_by = step.operator or step.owner_part.operator or order.operator
+        step.completed_by = user.full_name
     else:
         # Correcting completion does not erase material consumption or production notes.
         step.completed_at = None
@@ -60,11 +63,11 @@ def completion_response(step):
             "is_approved": order.is_approved}
 
 
-@router.put("/parts/{part_id}/material-usage", tags=["Dane produkcyjne"])
+@router.put("/parts/{part_id}/material-usage", tags=["Dane produkcyjne"], dependencies=[Depends(auth.require_operator)])
 def part_material_usage(part_id: int, usage: PartMaterialUsage, db: Session = Depends(database.get_db),
-                        user=Depends(auth.require_user)):
+                        user=Depends(auth.require_operator)):
     try:
-        part = material_usage.reconcile(db, part_id, usage)
+        part = material_usage.reconcile(db, part_id, usage, username=user.username)
         service.commit(db)
         return {"message": "Zapisano zużycie i rozliczono magazyn", "part_id": part.id,
                 "material_quantity": part.material_quantity, "material_unit": part.material_unit,
@@ -76,24 +79,30 @@ def part_material_usage(part_id: int, usage: PartMaterialUsage, db: Session = De
 
 
 @router.put("/steps/{step_id}/completion", tags=["Dane produkcyjne"])
-def update_completion(step_id: int, payload: StepCompletion, db: Session = Depends(database.get_db)):
+def update_completion(step_id: int, payload: StepCompletion, db: Session = Depends(database.get_db), user=Depends(auth.require_user)):
     step = get_step(db, step_id)
-    set_completion(db, step, payload.is_completed)
+    set_completion(db, step, payload.is_completed, user)
     service.commit(db)
     return completion_response(step)
 
 
-@router.put("/steps/{step_id}/production-record", tags=["Dane produkcyjne"])
-def production_record(step_id: int, record: StepProductionRecord, db: Session = Depends(database.get_db)):
-    step = get_active_step(db, step_id)
+@router.put("/steps/{step_id}/production-record", tags=["Dane produkcyjne"], dependencies=[Depends(auth.require_operator)])
+def production_record(step_id: int, record: StepProductionRecord, db: Session = Depends(database.get_db),
+                      user=Depends(auth.require_operator)):
+    step = get_step(db, step_id)
+    require_assigned_operator(step, user)
+    order = step.owner_part.owner
+    service.ensure_material_available(db, order)
+    if order.status != OrderStatus.IN_PROGRESS:
+        raise HTTPException(status_code=400, detail="Wykonanie operacji zapisuje się podczas realizacji zlecenia")
     values = record.model_dump()
+    values["completed_by"] = user.full_name if record.is_completed else None
     if record.material_quantity is not None and not (record.material_used or step.owner_part.material):
         raise HTTPException(status_code=422, detail="Podaj materiał przy części lub we wpisie produkcyjnym")
     for field, value in values.items():
         setattr(step, field, value)
     if step.is_completed:
         step.completed_at = step.completed_at or datetime.utcnow()
-        step.completed_by = step.completed_by or step.operator or step.owner_part.operator or step.owner_part.owner.operator
     else:
         step.completed_at = None
         step.completed_by = None
@@ -102,40 +111,14 @@ def production_record(step_id: int, record: StepProductionRecord, db: Session = 
 
 
 @router.put("/steps/{step_id}/toggle", tags=["Dane produkcyjne"])
-def toggle_step(step_id: int, db: Session = Depends(database.get_db)):
+def toggle_step(step_id: int, db: Session = Depends(database.get_db), user=Depends(auth.require_user)):
     step = get_step(db, step_id)
-    set_completion(db, step, not step.is_completed)
+    set_completion(db, step, not step.is_completed, user)
     service.commit(db)
     return completion_response(step)
 
 
 @router.get("/operators/", tags=["Operatorzy"])
 def get_operators(db: Session = Depends(database.get_db)):
-    return db.query(models.Operator).order_by(models.Operator.id).all()
-
-
-@router.post("/operators/", tags=["Operatorzy"])
-def add_operator(name: str = Query(min_length=1, max_length=255), db: Session = Depends(database.get_db)):
-    name = name.strip()
-    if not name:
-        raise HTTPException(status_code=422, detail="Podaj nazwę operatora")
-    operator = models.Operator(name=name)
-    db.add(operator)
-    service.commit(db)
-    return {"id": operator.id, "name": operator.name}
-
-
-@router.delete("/operators/{op_id}", tags=["Operatorzy"])
-def delete_operator(op_id: int, db: Session = Depends(database.get_db)):
-    operator = db.get(models.Operator, op_id)
-    if operator is None:
-        raise HTTPException(status_code=404, detail="Nie znaleziono operatora")
-    for order in service.order_query(db).filter(
-            models.Order.status.notin_([OrderStatus.COMPLETED, OrderStatus.ARCHIVED])).all():
-        names = [order.operator] + [part.operator for part in order.parts]
-        names += [step.operator for part in order.parts for step in part.steps]
-        if operator.name in names:
-            raise HTTPException(status_code=400, detail="Operator jest przypisany do trwającego zlecenia")
-    db.delete(operator)
-    service.commit(db)
-    return {"message": "Operator usunięty"}
+    return [{"id": user.id, "name": user.full_name, "username": user.username}
+            for user in service.operator_accounts(db).order_by(models.User.full_name, models.User.username)]

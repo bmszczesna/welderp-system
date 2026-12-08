@@ -35,7 +35,7 @@ def test_part_amount_create_edit_and_read_contract(client, order_payload):
     payload = edit(order)
     payload['parts'][0].update(material_quantity='2,75', material_unit='kg')
     assert client.put(f"/orders/{order['id']}", json=payload).status_code == 400
-    assert client.put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
+    assert client.for_role("operator").put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
     assert client.put(f"/orders/{order['id']}", json=payload).status_code == 200
     part = client.get(f"/orders/{order['id']}").json()['parts'][0]
     assert part['material_quantity'] == 2.75 and part['material_unit'] == 'kg'
@@ -46,25 +46,25 @@ def test_part_usage_and_checkbox_preserve_legacy_step_records(client, order_payl
     order = create(client, order_payload)
     order_id, part_id = order['id'], order['parts'][0]['id']
     step_id = order['parts'][0]['steps'][0]['id']
-    assert client.put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 200
-    assert client.put(f'/steps/{step_id}/production-record', json={
+    assert client.for_role("operator").put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 200
+    assert client.for_role("operator").put(f'/steps/{step_id}/production-record', json={
         'is_completed': True, 'material_used': 'S235', 'material_quantity': '2,5',
         'material_unit': 'kg', 'production_notes': 'Nie usuwaj dawnego wpisu',
     }).status_code == 200
     original = client.get(f'/orders/{order_id}').json()['parts'][0]['steps']
-    result = client.put(f'/parts/{part_id}/material-usage', json={
+    result = client.for_role("operator").put(f'/parts/{part_id}/material-usage', json={
         'material_quantity': '1,25', 'material_unit': ' KG '})
     assert result.status_code == 200 and result.json()['material_quantity'] == 1.25
     part = client.get(f'/orders/{order_id}').json()['parts'][0]
     assert part['steps'] == original and part['material_unit'] == 'kg'
-    assert client.put(f'/orders/{order_id}/status?status=QUALITY_CHECK').status_code == 200
-    assert client.put(f'/orders/{order_id}/approve').status_code == 200
-    assert client.put(f'/steps/{step_id}/completion', json={'is_completed': False}).status_code == 200
+    assert client.for_role("operator").put(f'/orders/{order_id}/status?status=QUALITY_CHECK').status_code == 200
+    assert client.for_role("quality").put(f'/orders/{order_id}/approve').status_code == 200
+    assert client.for_role("quality").put(f'/steps/{step_id}/completion', json={'is_completed': False}).status_code == 200
     after = client.get(f'/orders/{order_id}').json()
     assert after['status'] == 'IN_PROGRESS' and after['is_approved'] is False
     assert after['parts'][0]['material_quantity'] == 1.25
     assert after['parts'][0]['steps'][0]['production_notes'] == original[0]['production_notes']
-    assert client.put(f'/parts/{part_id}/material-usage', json={
+    assert client.for_role("operator").put(f'/parts/{part_id}/material-usage', json={
         'material_quantity': None, 'material_unit': None}).status_code == 200
     part = client.get(f'/orders/{order_id}').json()['parts'][0]
     assert part['material_quantity'] is None and part['material_unit'] is None
@@ -84,8 +84,8 @@ def test_invalid_part_amount_is_rejected_on_create_and_production(client, order_
     assert client.post('/orders/', json=dict(order_payload, parts=[bad])).status_code == 422
     assert client.get('/orders/').json() == []
     order = create(client, order_payload)
-    assert client.put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
-    assert client.put(f"/parts/{order['parts'][0]['id']}/material-usage", json=fields).status_code == 422
+    assert client.for_role("operator").put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
+    assert client.for_role("operator").put(f"/parts/{order['parts'][0]['id']}/material-usage", json=fields).status_code == 422
     assert client.get(f"/orders/{order['id']}").json()['parts'][0]['material_quantity'] is None
 
 
@@ -95,14 +95,14 @@ def test_part_usage_requires_active_production(client, order_payload, status, fi
     order_id, part_id = order['id'], order['parts'][0]['id']
     if status != 'IN_QUEUE':
         finish_production(order_id)
-        assert client.put(f'/orders/{order_id}/status?status=QUALITY_CHECK').status_code == 200
+        assert client.for_role("operator").put(f'/orders/{order_id}/status?status=QUALITY_CHECK').status_code == 200
         if status in ('COMPLETED', 'ARCHIVED'):
-            assert client.put(f'/orders/{order_id}/approve').status_code == 200
-            assert client.put(f'/orders/{order_id}/status?status=COMPLETED').status_code == 200
+            assert client.for_role("quality").put(f'/orders/{order_id}/approve').status_code == 200
+            assert client.for_role("quality").put(f'/orders/{order_id}/status?status=COMPLETED').status_code == 200
         if status == 'ARCHIVED':
             assert client.put(f'/orders/{order_id}/status?status=ARCHIVED').status_code == 200
     before = client.get(f'/orders/{order_id}').json()
-    assert client.put(f'/parts/{part_id}/material-usage', json={
+    assert client.for_role("operator").put(f'/parts/{part_id}/material-usage', json={
         'material_quantity': 1, 'material_unit': 'kg'}).status_code == 400
     assert client.get(f'/orders/{order_id}').json() == before
 
@@ -111,28 +111,28 @@ def test_part_usage_requires_material_and_allows_zero(client, order_payload):
     order_payload['parts'][0]['material'] = None
     order = create(client, order_payload)
     order_id, part_id = order['id'], order['parts'][0]['id']
-    assert client.put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 200
-    assert client.put(f'/parts/{part_id}/material-usage', json={
+    assert client.for_role("operator").put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 200
+    assert client.for_role("operator").put(f'/parts/{part_id}/material-usage', json={
         'material_quantity': 0, 'material_unit': 'kg'}).status_code == 422
     payload = edit(order)
     payload['parts'][0]['material'] = 'S235'
     assert client.put(f'/orders/{order_id}', json=payload).status_code == 200
-    assert client.put(f'/parts/{part_id}/material-usage', json={
+    assert client.for_role("operator").put(f'/parts/{part_id}/material-usage', json={
         'material_quantity': 0, 'material_unit': 'kg'}).status_code == 200
-    assert client.put(f'/parts/{part_id}/material-missing').status_code == 200
-    assert client.put(f'/parts/{part_id}/material-usage', json={
+    assert client.for_role("operator").put(f'/parts/{part_id}/material-missing').status_code == 200
+    assert client.for_role("operator").put(f'/parts/{part_id}/material-usage', json={
         'material_quantity': 1, 'material_unit': 'kg'}).status_code == 400
 
 
 def test_part_usage_write_is_rolled_back_on_database_error(client, order_payload, monkeypatch):
     order = create(client, order_payload)
-    assert client.put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
+    assert client.for_role("operator").put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
     before = client.get(f"/orders/{order['id']}").json()
     def fail(session):
         raise IntegrityError('UPDATE', {}, Exception('forced failure'))
     with monkeypatch.context() as patch:
         patch.setattr(Session, 'commit', fail)
-        assert client.put(f"/parts/{order['parts'][0]['id']}/material-usage", json={
+        assert client.for_role("operator").put(f"/parts/{order['parts'][0]['id']}/material-usage", json={
             'material_quantity': 1, 'material_unit': 'kg'}).status_code == 400
     assert client.get(f"/orders/{order['id']}").json() == before
 

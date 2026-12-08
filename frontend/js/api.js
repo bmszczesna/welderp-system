@@ -10,12 +10,41 @@ window.WeldERP = (() => {
         return typeof detail === 'string' ? detail : 'Nie udało się wykonać operacji';
     }
 
-    async function request(url, options = {}) {
+    async function fetchResponse(url, options) {
         const response = await fetch(url, options);
+        if (!response.ok) {
+            const data = await response.json().catch(() => null);
+            const error = new Error(errorMessage(data?.detail || `Błąd HTTP ${response.status}`));
+            error.status = response.status;
+            throw error;
+        }
+        return response;
+    }
+
+    async function request(url, options) {
+        const response = await fetchResponse(url, options);
         const contentType = response.headers.get('content-type') || '';
-        const data = contentType.includes('application/json') ? await response.json() : null;
-        if (!response.ok) throw new Error(errorMessage(data?.detail || `Błąd HTTP ${response.status}`));
-        return data;
+        return contentType.includes('application/json') ? response.json() : null;
+    }
+
+    async function requestPdf(url) {
+        const response = await fetchResponse(url);
+        const pdf = await response.blob();
+        if (pdf.type !== 'application/pdf') {
+            throw new Error('Serwer nie zwrócił pliku PDF.');
+        }
+        return {pdf, usedAi: response.headers.get('X-WeldERP-Report-Mode') !== 'local'};
+    }
+
+    function downloadPdf(pdf, filename) {
+        const url = URL.createObjectURL(pdf);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30_000);
     }
 
     function json(method, data) {
@@ -62,5 +91,5 @@ window.WeldERP = (() => {
         })).catch(() => controls.forEach(control => { control.hidden = true; }));
     });
 
-    return {request, json, errorMessage, validatePDF, uploadPDF, clientKey, localDate, getUser};
+    return {request, requestPdf, downloadPdf, json, errorMessage, validatePDF, uploadPDF, clientKey, localDate, getUser};
 })();

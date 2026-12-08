@@ -28,10 +28,37 @@ docker compose up --build -d
 
 Podstawowa aplikacja działa bez pliku `.env` i bez klucza AI. Aby korzystać
 z raportów Gemini, ustaw własny `GEMINI_API_KEY` w lokalnym pliku `.env`.
+Domyślny model raportów to Gemini 3.1 Flash-Lite (`gemini-3.1-flash-lite`).
+Zmiana klucza wymaga ponownego utworzenia kontenera backendu poleceniem
+`docker compose up -d --force-recreate backend`. Dla podglądu na porcie 8016
+użyj `docker compose -f docker-compose.preview.yml up -d --force-recreate backend`.
 Pliki `.env`, dane logowania i lokalne kopie bazy nie są publikowane.
 
 Przy pierwszym uruchomieniu zarejestruj własne konto przez formularz logowania.
-Pierwsze konto w pustej bazie otrzymuje rolę kierownika, kolejne rolę operatora.
+Pierwsze konto w pustej bazie otrzymuje rolę kierownika. Przy rejestracji
+kolejnych kont można wybrać rolę **Operator** lub **Kontrola jakości**.
+Konto od razu działa jako operator. Jeżeli pracownik wybrał kontrolę jakości,
+jego prośba pojawi się w panelu **Role kont** na tablicy Kanban. Kierownik
+zatwierdza ją, zapisując rolę **Kontrola jakości**, lub pozostawia rolę
+**Operator**.
+
+| Rola | Uprawnienia do zmian |
+| --- | --- |
+| Kierownik | Planuje zlecenia, przypisuje operatorów, zarządza dokumentacją, magazynem i rolami kont oraz archiwizuje zakończone zlecenia. |
+| Operator | Realizuje zlecenia, zapisuje wykonanie i zużycie materiałów, zgłasza braki i przekazuje zlecenia do kontroli jakości. |
+| Kontrola jakości | Zatwierdza jakość, odsyła części do poprawy i kończy zatwierdzone zlecenia. |
+
+Każda zalogowana rola może przeglądać zlecenia, historię, dokumenty i raporty.
+Do nowego przypisania można wybrać konto z rolą **Operator**. Zapisane wcześniej
+przypisania pozostają widoczne w zleceniach i archiwum.
+Wykonanie operacji zapisuje operator przypisany do operacji, a gdy tego
+przypisania brak, operator części lub całego zlecenia. Jeśli żaden z tych
+poziomów nie ma przypisania, wykonanie może zapisać dowolny operator.
+Zużycie materiału zapisuje lub koryguje operator części. Gdy część nie ma
+przypisania, obowiązuje operator zlecenia. Przy braku obu przypisań zużycie
+może zapisać dowolny operator.
+Do kontroli jakości przekazuje operator przypisany do całego zlecenia.
+Jeśli zlecenie nie ma operatora, może je przekazać dowolny operator.
 Przy aktualizacji starszej bazy kierownikiem zostaje najstarsze istniejące konto;
 hasła pozostają bez zmian. Sesja logowania trwa osiem godzin i jest weryfikowana
 po stronie serwera. Po aktualizacji zaloguj się ponownie.
@@ -47,10 +74,16 @@ py scripts/prepare_preview.py
 
 Otwórz http://127.0.0.1:8016/ i zaloguj się:
 
-| Konto | Login | Hasło demonstracyjne |
-| --- | --- | --- |
-| Kierownik | `kierownik_demo` | `KierownikDemo123!` |
-| Operator | `operator_demo` | `OperatorDemo123!` |
+| Osoba | Rola | Login | Hasło demonstracyjne |
+| --- | --- | --- | --- |
+| Paweł Zieliński | Kierownik | `kierownik_demo` | `KierownikDemo123!` |
+| Jan Majewski | Operator | `operator_demo` | `OperatorDemo123!` |
+| Anna Wrona | Operator | `anna.wrona.demo` | `OperatorDemo123!` |
+| Magdalena Cieślak | Kontrola jakości | `kontrola_demo` | `KontrolaDemo123!` |
+
+Pozostali operatorzy używają loginów `piotr.kowalik.demo`, `tomasz.baran.demo`,
+`marek.kurek.demo`, `katarzyna.lis.demo`, `adam.sobczak.demo` i `ewa.wilk.demo`.
+Przy tworzeniu otrzymują to samo hasło demonstracyjne co Jan Majewski.
 
 Skrypt uruchamia osobny projekt Compose `welderp-magazyn`, dodaje brakujące
 przykładowe zlecenia, operatorów, materiały, plany zużycia i dostawę. Nie nadpisuje
@@ -58,6 +91,22 @@ istniejących haseł ani stanów magazynowych. Dane pozostają w nazwanym wolumi
 `welderp-magazyn_warehouse_preview_data` między uruchomieniami.
 Przed uzupełnieniem danych istniejącej bazy powstaje pełna kopia w `backups/`.
 Pozostałe projekty Docker pozostają niezależne. Konta demonstracyjne służą do pracy lokalnej.
+
+Aby zastąpić dane na porcie 8016 krótkim zestawem do prezentacji, uruchom:
+
+```sh
+python3 scripts/reset_demo_docker.py --port 8016 --presentation
+```
+
+Skrypt zapisuje kopię bazy i odsuwa dotychczasowe załączniki do `backups/`.
+Zestaw zawiera 6 zleceń, 7 pozycji magazynowych, 1 dostawę i 4 konta.
+
+Aby w działającej bazie demonstracyjnej na porcie 8016 uzupełnić same konta
+i powiązać dotychczasowe przypisania w przykładowych zleceniach:
+
+```sh
+docker compose -f docker-compose.preview.yml exec -T backend python -m backend.seed_demo --accounts-only
+```
 
 Zatrzymanie i ponowny start gotowej wersji:
 
@@ -229,9 +278,19 @@ Na Windows uruchom testy UI z katalogu projektu:
 Skrypt pobierze do `.tools` przenośny Node.js 22, jeśli nie ma go jeszcze
 w projekcie, a następnie zainstaluje Playwright i Chromium oraz uruchomi testy.
 Aby zobaczyć testy w przeglądarce, użyj `.\scripts\test-ui.ps1 -Headed`.
-Jeśli aplikacja nie działa na `http://127.0.0.1:8000`, Playwright uruchomi ją
-lokalnie. Inny adres można podać przez `WELDERP_BASE_URL`. Testy używają
-kontrolowanych odpowiedzi API, więc nie zmieniają danych aplikacji.
+Playwright uruchamia aplikację na `http://127.0.0.1:8019` z tymczasową bazą
+SQLite i katalogiem załączników. Oba są usuwane po normalnym zatrzymaniu
+serwera. Aby użyć własnej instancji testowej, ustaw `WELDERP_BASE_URL`.
+Większość odpowiedzi API jest podstawiana przez testy.
+
+Symulator zapisuje przez API osobną partię zleceń i materiałów w instancji
+testowej. Tworzy zlecenia terminowe, opóźnione i z brakiem materiału, a dla
+terminowych zapisuje wykonanie i zużycie przed przekazaniem do kontroli jakości.
+Użyj kont kierownika i operatora. Skrypt poprosi o oba hasła.
+
+```bash
+python -m scripts.simulate_production --url http://127.0.0.1:8000 --username LOGIN_KIEROWNIKA --operator LOGIN_OPERATORA
+```
 
 Bez `DATABASE_URL` aplikacja korzysta z lokalnego `test.db` w katalogu projektu.
 To odrębna baza od PostgreSQL w Dockerze. Testy mają własną bazę w pamięci

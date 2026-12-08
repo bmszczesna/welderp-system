@@ -1,4 +1,4 @@
-"""Server-side sessions and the warehouse manager permission."""
+"""Server-side sessions and WeldERP role checks."""
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import secrets
@@ -40,12 +40,24 @@ def manager(user):
     if user is None:
         raise HTTPException(status_code=401, detail="Zaloguj się jako kierownik")
     if user.role != "manager":
-        raise HTTPException(status_code=403, detail="Magazyn i planowanie materiałów są dostępne dla kierownika")
+        raise HTTPException(status_code=403, detail="Ta czynność jest dostępna dla kierownika")
     return user
 
 
 def require_manager(user=Depends(require_user)):
     return manager(user)
+
+
+def require_quality(user=Depends(require_user)):
+    if user.role != "quality":
+        raise HTTPException(status_code=403, detail="Ta czynność wymaga uprawnień kontroli jakości")
+    return user
+
+
+def require_operator(user=Depends(require_user)):
+    if user.role != "operator":
+        raise HTTPException(status_code=403, detail="Ta czynność jest dostępna dla operatora")
+    return user
 
 
 def lock_registration(db):

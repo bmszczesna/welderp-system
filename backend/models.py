@@ -1,6 +1,6 @@
 from sqlalchemy import Column, Integer, String, Date, DateTime, ForeignKey, Boolean, Float, Text, Numeric, CheckConstraint, UniqueConstraint
 from sqlalchemy.orm import relationship, column_property
-from sqlalchemy import select, func
+from sqlalchemy import false, select, func
 from backend.database import Base
 import datetime
 from sqlalchemy import Enum
@@ -20,6 +20,7 @@ class User(Base):
     hashed_password = Column(String, nullable=False)
     full_name = Column(String, nullable=False)
     role = Column(String(20), nullable=False, default="operator", server_default="operator")
+    quality_role_requested = Column(Boolean, nullable=False, default=False, server_default=false())
 
 
 class UserSession(Base):
@@ -55,6 +56,7 @@ class Order(Base):
     status = Column(Enum(OrderStatus), default=OrderStatus.IN_QUEUE)
     is_approved = Column(Boolean, default=False)
     needs_correction = Column(Boolean, default=False)
+    edit_version = Column(Integer, nullable=False, default=0, server_default="0")
 
     operator = Column(String, nullable=True)
 

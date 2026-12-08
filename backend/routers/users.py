@@ -4,7 +4,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from backend import auth, database, models, order_service as service
-from backend.schemas import LoginRequest, RegisterRequest
+from backend.schemas import LoginRequest, RegisterRequest, UserRoleUpdate
 
 router = APIRouter()
 
@@ -27,11 +27,17 @@ def register_user(payload: RegisterRequest | None = Body(default=None), username
     auth.lock_registration(db)
     if db.query(models.User).filter(models.User.username == data.username).first():
         raise HTTPException(status_code=400, detail="Użytkownik już istnieje")
+    is_first_account = db.query(models.User.id).first() is None
     user = models.User(username=data.username, full_name=data.full_name,
                        hashed_password=models.pwd_context.hash(data.password),
-                       role="manager" if not db.query(models.User.id).first() else "operator")
+                       role="manager" if is_first_account else "operator",
+                       quality_role_requested=not is_first_account and data.role == "quality")
     db.add(user)
     service.commit(db)
+    if user.quality_role_requested:
+        return {"message": "Konto operatora jest aktywne. Prośba o rolę kontroli jakości czeka na decyzję kierownika."}
+    if is_first_account:
+        return {"message": "Pierwsze konto w systemie otrzymało rolę kierownika."}
     return {"message": "Użytkownik zarejestrowany"}
 
 
@@ -60,6 +66,26 @@ def logout(response: Response, request: Request, db: Session = Depends(database.
 
 @router.get("/auth/me", tags=["Konta"])
 def current_user(user=Depends(auth.require_user)):
+    return auth.public_user(user)
+
+
+@router.get("/auth/staff", tags=["Konta"], dependencies=[Depends(auth.require_manager)])
+def list_staff(db: Session = Depends(database.get_db)):
+    users = db.scalars(select(models.User).where(models.User.role != "manager")
+                       .order_by(models.User.quality_role_requested.desc(), models.User.username))
+    return [{**auth.public_user(user), "quality_role_requested": user.quality_role_requested} for user in users]
+
+
+@router.put("/auth/staff/{user_id}/role", tags=["Konta"], dependencies=[Depends(auth.require_manager)])
+def update_staff_role(user_id: int, payload: UserRoleUpdate, db: Session = Depends(database.get_db)):
+    user = db.get(models.User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="Nie znaleziono konta")
+    if user.role == "manager":
+        raise HTTPException(status_code=403, detail="Roli kierownika nie można zmienić w tym panelu")
+    user.role = payload.role
+    user.quality_role_requested = False
+    db.commit()
     return auth.public_user(user)
 
 

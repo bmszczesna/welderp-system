@@ -144,10 +144,10 @@ def test_terminal_orders_excluded_and_unplanned_reported(manager, order_payload,
     item_id = material(manager)
     saved = order(manager, order_payload, item_id, '80', 1)
     finish_production(saved['id'])
-    for status in ('QUALITY_CHECK','COMPLETED','ARCHIVED'):
+    for status, role in (('QUALITY_CHECK', 'operator'), ('COMPLETED', 'quality'), ('ARCHIVED', 'manager')):
         if status == 'COMPLETED':
-            assert manager.put(f"/orders/{saved['id']}/approve").status_code == 200
-        assert manager.put(f"/orders/{saved['id']}/status?status={status}").status_code == 200
+            assert manager.for_role("quality").put(f"/orders/{saved['id']}/approve").status_code == 200
+        assert manager.for_role(role).put(f"/orders/{saved['id']}/status?status={status}").status_code == 200
     unplanned = order(manager, order_payload)
     # One unit was consumed; the remaining 79 units of the closed plan are excluded.
     assert number(forecast(manager, item_id)['tomorrow_quantity']) == 99
@@ -232,23 +232,24 @@ def test_legacy_role_migration_promotes_only_first_owner():
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO users(id,username,full_name,hashed_password) VALUES (1,'owner','Owner','oldhash'),(2,'worker','Worker','otherhash')"))
         connection.execute(text('ALTER TABLE users DROP COLUMN role'))
+        connection.execute(text('ALTER TABLE users DROP COLUMN quality_role_requested'))
     initialize_database(engine)
     initialize_database(engine)
     with engine.connect() as connection:
         assert connection.execute(text('SELECT id,role,hashed_password FROM users ORDER BY id')).all() == [
             (1,'manager','oldhash'),(2,'operator','otherhash')]
+        assert connection.execute(text('SELECT quality_role_requested FROM users ORDER BY id')).scalars().all() == [
+            False, False]
     engine.dispose()
 
 
-def test_operator_can_request_material_but_cannot_manage_stock(manager, order_payload):
+def test_operator_can_view_catalog_but_cannot_plan_orders_or_manage_stock(manager, order_payload):
     item_id = material(manager)
     manager.post('/register/',json={'username':'worker','password':'pw','full_name':'Operator'})
     manager.post('/login/',json={'username':'worker','password':'pw'})
     payload=deepcopy(order_payload)
     payload['parts'][0].update(warehouse_material_id=item_id,planned_quantity='10')
-    assert manager.post('/orders/',json=payload).status_code == 201
-    saved=manager.get('/orders/').json()[0]
-    assert saved['parts'][0]['reserved_quantity']=='10.000000'
+    assert manager.post('/orders/',json=payload).status_code == 403
     assert manager.get(BASE+'/materials').status_code == 403
     catalog=manager.get('/metadata/material-catalog').json()
     assert set(catalog[0]) == {'id','name','unit','available_quantity'}
@@ -272,15 +273,17 @@ def test_incomplete_plans_never_create_partial_orders(manager,order_payload,fiel
 def test_full_demo_has_roles_and_complete_material_plans(db_engine):
     from sqlalchemy.orm import Session
     from sqlalchemy import select
-    from backend.seed_demo import seed_demo,seed_warehouse_demo
+    from backend.seed_demo import OPERATORS, seed_demo, seed_warehouse_demo
     initialize_database(db_engine)
-    seed_demo(db_engine,reference_date=DAY)
+    seed_demo(db_engine, reference_date=DAY, include_legacy_account=False)
     first=seed_warehouse_demo(db_engine,reference_date=DAY)
     second=seed_warehouse_demo(db_engine,reference_date=DAY)
     assert first['new_part_plans']>0 and second['new_part_plans']==0
     with Session(db_engine) as db:
         users={u.username:u.role for u in db.scalars(select(models.User))}
-        assert users['kierownik_demo']=='manager' and users['operator_demo']=='operator'
+        assert users == {'kierownik_demo': 'manager', 'kontrola_demo': 'quality',
+                         **{login: 'operator' for login, _ in OPERATORS}}
+        assert all(order.operator in dict(OPERATORS) for order in db.scalars(select(models.Order)))
         assert len(db.scalars(select(models.WarehouseMaterial)).all())==7
         assert len(db.scalars(select(models.WarehouseDelivery)).all())==1
         from backend.warehouse_forecast import calculate_forecast

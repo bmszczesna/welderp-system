@@ -68,10 +68,11 @@ def test_orders_cannot_reserve_the_same_stock_and_show_exact_shortage(stock_mana
     assert not response['materials_ready'] and '20 kg' in response['material_warnings'][0]
     assert second['status']=='IN_QUEUE'
     for target in ('IN_PROGRESS','QUALITY_CHECK','COMPLETED'):
-        result=stock_manager.put(f"/orders/{second['id']}/status?status={target}")
+        role = 'quality' if target == 'COMPLETED' else 'operator'
+        result=stock_manager.for_role(role).put(f"/orders/{second['id']}/status?status={target}")
         assert result.status_code==400,result.text
         assert 'Uzupełnij magazyn' in result.json()['detail']
-    assert stock_manager.put(f"/orders/{first['id']}/status?status=IN_PROGRESS").status_code==200
+    assert stock_manager.for_role("operator").put(f"/orders/{first['id']}/status?status=IN_PROGRESS").status_code==200
 
 
 def test_receipt_fills_waiting_reservation_and_unblocks_kanban(stock_manager,order_payload):
@@ -80,12 +81,12 @@ def test_receipt_fills_waiting_reservation_and_unblocks_kanban(stock_manager,ord
     assert not saved['materials_ready']
     # A future delivery plan alone cannot unlock production.
     planned=stock_manager.post(BASE+'/deliveries',json={'material_id':mid,'quantity':'10','expected_on':'2030-01-01'}).json()
-    assert stock_manager.put(f"/orders/{saved['id']}/status?status=IN_PROGRESS").status_code==400
+    assert stock_manager.for_role("operator").put(f"/orders/{saved['id']}/status?status=IN_PROGRESS").status_code==400
     assert stock_manager.post(f"{BASE}/deliveries/{planned['id']}/receive").status_code==200
     after=stock_manager.get(f"/orders/{saved['id']}").json()
     assert after['materials_ready'] and not after['material_warnings']
     assert amount(after['parts'][0]['reserved_quantity'])==10
-    assert stock_manager.put(f"/orders/{saved['id']}/status?status=IN_PROGRESS").status_code==200
+    assert stock_manager.for_role("operator").put(f"/orders/{saved['id']}/status?status=IN_PROGRESS").status_code==200
 
 
 def test_generic_issue_cannot_take_an_order_reservation(stock_manager,order_payload):
@@ -148,14 +149,14 @@ def test_order_without_catalog_material_cannot_skip_stock_check(stock_manager,or
     assert response.status_code==201
     oid=response.json()['order_id']
     assert not response.json()['materials_ready']
-    assert stock_manager.put(f'/orders/{oid}/status?status=IN_PROGRESS').status_code==400
+    assert stock_manager.for_role("operator").put(f'/orders/{oid}/status?status=IN_PROGRESS').status_code==400
 
 
 def test_edit_to_unavailable_material_returns_order_to_queue(stock_manager,order_payload):
     full=item(stock_manager)
     empty=item(stock_manager,'0',name='Brakująca stal')
     saved,_=create(stock_manager,order_payload,full)
-    assert stock_manager.put(f"/orders/{saved['id']}/status?status=IN_PROGRESS").status_code==200
+    assert stock_manager.for_role("operator").put(f"/orders/{saved['id']}/status?status=IN_PROGRESS").status_code==200
     payload=edit(saved)
     payload['parts'][0]['warehouse_material_id']=empty
     response=stock_manager.put(f"/orders/{saved['id']}",json=payload)
@@ -181,5 +182,5 @@ def test_multiple_parts_share_one_material_and_cannot_double_reserve(stock_manag
 def test_manual_flag_cannot_bypass_warehouse_shortage(stock_manager,order_payload):
     mid=item(stock_manager,'0')
     saved,_=create(stock_manager,order_payload,mid,'10')
-    assert stock_manager.put(f"/parts/{saved['parts'][0]['id']}/material-missing?missing=false").status_code==200
-    assert stock_manager.put(f"/orders/{saved['id']}/status?status=IN_PROGRESS").status_code==400
+    assert stock_manager.for_role("operator").put(f"/parts/{saved['parts'][0]['id']}/material-missing?missing=false").status_code==200
+    assert stock_manager.for_role("operator").put(f"/orders/{saved['id']}/status?status=IN_PROGRESS").status_code==400

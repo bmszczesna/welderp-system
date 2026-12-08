@@ -26,6 +26,30 @@ def get_order(db, order_id):
     return order
 
 
+def operator_accounts(db):
+    return db.query(models.User).filter(models.User.role == "operator")
+
+
+def operator_value(value, logins, previous=None):
+    if value and value != previous and value not in logins:
+        raise HTTPException(status_code=422, detail="Wybierz istniejące konto z rolą operatora")
+    return value
+
+
+def with_operator_names(db, orders):
+    entities = list(orders)
+    for order in orders:
+        for part in order.parts:
+            entities.append(part)
+            entities.extend(part.steps)
+    logins = {entity.operator for entity in entities if entity.operator}
+    names = dict(db.query(models.User.username, models.User.full_name)
+                 .filter(models.User.username.in_(logins)).all()) if logins else {}
+    for entity in entities:
+        entity.operator_display = names.get(entity.operator, entity.operator)
+    return orders
+
+
 def commit(db):
     try:
         reservations.synchronize(db)
@@ -107,16 +131,20 @@ def duplicate_number(db, number, exclude=None):
         raise HTTPException(status_code=400, detail="Numer zlecenia już istnieje")
 
 
-def write_step(step, payload, position):
-    values = payload.model_dump(exclude_unset=True, exclude={"id"})
+def write_step(step, payload, position, operator_logins):
+    completion = {"is_completed", "completed_by", "completed_at"}
+    for field in completion & payload.model_fields_set:
+        previous = getattr(step, field)
+        if field == "is_completed":
+            previous = bool(previous)
+        if getattr(payload, field) != previous:
+            raise HTTPException(status_code=403, detail="Wykonanie operacji zapisuje się w rejestrze produkcji")
+    values = payload.model_dump(exclude_unset=True, exclude=completion | {"id"})
+    if "operator" in values:
+        values["operator"] = operator_value(values["operator"], operator_logins, step.operator)
     for field, value in values.items():
         setattr(step, field, value)
     step.position = position
-    if payload.is_completed:
-        step.completed_at = step.completed_at or datetime.utcnow()
-    elif "is_completed" in payload.model_fields_set:
-        step.completed_at = None
-        step.completed_by = None
 
 
 def created_parts(order, payload):
@@ -133,22 +161,25 @@ def validate_step_material(part, step):
 def create_order(db, payload, user=None):
     reservations.lock_inventory(db)
     duplicate_number(db, payload.order_number)
+    operator_logins = {account.username for account in operator_accounts(db)}
     order = models.Order(order_number=payload.order_number, client_name=payload.client_name,
                          date_received=payload.date_received, date_deadline=payload.date_deadline,
-                         operator=payload.operator, status=OrderStatus.IN_QUEUE,
+                         operator=operator_value(payload.operator, operator_logins), status=OrderStatus.IN_QUEUE,
                          status_changed_at=datetime.utcnow())
     db.add(order)
     db.add(models.OrderStatusEvent(order=order, from_status=None, to_status=OrderStatus.IN_QUEUE,
                                   reason="Utworzenie zlecenia"))
     for index, data in enumerate(payload.parts):
         part = models.OrderPart(part_name=data.part_name, material=data.material,
-                                operator=data.operator, position=index,
+                                operator=operator_value(data.operator, operator_logins), position=index,
                                 material_quantity=data.material_quantity, material_unit=data.material_unit)
         order.parts.append(part)
+        if part.material_quantity is not None:
+            material_usage.require_part_operator(part, user.username if user else None)
         warehouse.apply_part_plan(db, part, data, user)
         for step_index, step_data in enumerate(data.steps):
             step = models.ProcessStep()
-            write_step(step, step_data, step_index)
+            write_step(step, step_data, step_index, operator_logins)
             validate_step_material(part, step)
             part.steps.append(step)
     commit(db)
@@ -158,6 +189,10 @@ def create_order(db, payload, user=None):
 def update_order(db, order, payload, user=None):
     reservations.lock_inventory(db)
     editable(order)
+    if order.status == OrderStatus.QUALITY_CHECK:
+        raise HTTPException(status_code=400, detail="Edycja planu jest dostępna po zwrocie zlecenia z kontroli jakości")
+    if payload.expected_version is not None and payload.expected_version != order.edit_version:
+        raise HTTPException(status_code=409, detail="Zlecenie zmieniło się od otwarcia formularza. Otwórz edycję ponownie.")
     duplicate_number(db, payload.order_number, exclude=order.id)
     if order.date_received and payload.date_deadline.date() < order.date_received.date():
         raise HTTPException(status_code=422, detail="Termin realizacji nie może być wcześniejszy niż data otrzymania")
@@ -167,6 +202,8 @@ def update_order(db, order, payload, user=None):
     for data in payload.parts:
         if data.id is not None and data.id not in existing_parts:
             raise HTTPException(status_code=400, detail="Część nie należy do tego zlecenia")
+        if data.id is not None and {"material_quantity", "material_unit"} & data.model_fields_set:
+            material_usage.require_part_operator(existing_parts[data.id], user.username if user else None)
         step_ids = {step.id for step in existing_parts[data.id].steps} if data.id is not None else set()
         if any(step.id is not None and step.id not in step_ids for step in data.steps):
             raise HTTPException(status_code=400, detail="Operacja nie należy do wskazanej części")
@@ -174,8 +211,10 @@ def update_order(db, order, payload, user=None):
     order.order_number = payload.order_number
     order.client_name = payload.client_name
     order.date_deadline = payload.date_deadline
-    order.operator = payload.operator
+    operator_logins = {account.username for account in operator_accounts(db)}
+    order.operator = operator_value(payload.operator, operator_logins, order.operator)
     order.is_approved = False
+    order.edit_version += 1
     removed_paths = []
     updated_parts = []
     usage_updates = []
@@ -184,7 +223,7 @@ def update_order(db, order, payload, user=None):
         if part is None:
             part = models.OrderPart()
         part.part_name, part.material, part.operator, part.position = (
-            data.part_name, data.material, data.operator, position)
+            data.part_name, data.material, operator_value(data.operator, operator_logins, part.operator), position)
         warehouse.apply_part_plan(db, part, data, user)
         if {"material_quantity", "material_unit"} & data.model_fields_set:
             auth.require_user(user)
@@ -196,7 +235,7 @@ def update_order(db, order, payload, user=None):
         updated_steps = []
         for step_position, step_data in enumerate(data.steps):
             step = existing_steps.get(step_data.id) or models.ProcessStep()
-            write_step(step, step_data, step_position)
+            write_step(step, step_data, step_position, operator_logins)
             validate_step_material(part, step)
             updated_steps.append(step)
         part.steps = updated_steps
@@ -209,7 +248,7 @@ def update_order(db, order, payload, user=None):
     order.parts = updated_parts
     reservations.synchronize(db)
     for part, usage in usage_updates:
-        material_usage.reconcile(db, part.id, usage)
+        material_usage.reconcile(db, part.id, usage, username=user.username)
     if not order.materials_ready:
         change_status(db, order, OrderStatus.IN_QUEUE, "Edycja zlecenia z brakującym materiałem")
     commit(db)

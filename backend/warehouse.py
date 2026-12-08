@@ -145,6 +145,8 @@ def record_movement(db, material_id, payload, commit=True):
             return previous
         if part.owner.status in (models.OrderStatus.COMPLETED, models.OrderStatus.ARCHIVED):
             raise HTTPException(status_code=409, detail="Zlecenie jest już zakończone")
+        if part.owner.status == models.OrderStatus.QUALITY_CHECK:
+            raise HTTPException(status_code=409, detail="Rozchód do zlecenia jest możliwy po zwrocie z kontroli jakości")
         remaining = part.planned_quantity - issued_quantity(db, part.id)
         if payload.quantity > remaining:
             raise HTTPException(status_code=409, detail="Rozchód przekracza pozostałe zapotrzebowanie części")

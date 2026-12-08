@@ -3,10 +3,12 @@ from copy import deepcopy
 from decimal import Decimal
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend import models
+from backend.main import app
 
 BASE = '/api/warehouse'
 
@@ -24,7 +26,7 @@ def history(client, mid):
 
 
 def save(client, part, quantity, **extra):
-    return client.put(f"/parts/{part['id']}/material-usage", json={
+    return client.for_role("operator").put(f"/parts/{part['id']}/material-usage", json={
         'material_quantity': quantity, 'material_unit': 'kg', **extra})
 
 
@@ -33,7 +35,7 @@ def active(client, order_payload):
     response = client.post('/orders/', json=order_payload)
     assert response.status_code == 201, response.text
     order = client.get(f"/orders/{response.json()['order_id']}").json()
-    assert client.put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
+    assert client.for_role("operator").put(f"/orders/{order['id']}/status?status=IN_PROGRESS").status_code == 200
     return order
 
 
@@ -54,6 +56,31 @@ def test_save_retry_and_corrections_account_only_the_difference(client, active):
     assert {row['kind'] for row in movements} == {'receipt', 'issue'}
     assert sum(Decimal(row['quantity']) for row in movements) == 0
     assert all(row['order_part_id'] == part['id'] for row in movements)
+
+
+def test_part_operator_records_consumption_instead_of_order_operator(client, order_payload):
+    order_operator = client.for_role("operator")
+    assert client.post('/register/', json={
+        'username': 'part-worker', 'password': 'test', 'full_name': 'Operator części',
+    }).status_code == 201
+    order_payload['operator'] = order_operator.get('/auth/me').json()['username']
+    first = order_payload['parts'][0]
+    order_payload['parts'] = [{**first, 'operator': 'part-worker'},
+                              {**first, 'client_key': 'part-2', 'part_name': 'Wspornik'}]
+    response = client.post('/orders/', json=order_payload)
+    assert response.status_code == 201, response.text
+    order_id = response.json()['order_id']
+    assert order_operator.put(f'/orders/{order_id}/status?status=IN_PROGRESS').status_code == 200
+    primary, inherited = client.get(f'/orders/{order_id}').json()['parts']
+
+    assert save(client, primary, '2').status_code == 403
+    assert save(client, inherited, '2').status_code == 200
+    with TestClient(app) as worker:
+        assert worker.post('/login/', json={'username': 'part-worker', 'password': 'test'}).status_code == 200
+        usage = {'material_quantity': '3', 'material_unit': 'kg'}
+        assert worker.put(f"/parts/{primary['id']}/material-usage", json=usage).status_code == 200
+        assert worker.put(f"/parts/{inherited['id']}/material-usage", json=usage).status_code == 403
+    assert Decimal(stock(client, first['warehouse_material_id'])['quantity']) == Decimal('995')
 
 
 def test_stale_form_cannot_overwrite_newer_usage_but_exact_retry_succeeds(client, active):
@@ -164,7 +191,7 @@ def test_usage_rejects_wrong_unit_or_unsupported_precision(client, active, quant
 def test_clear_usage_returns_material_and_preserves_steps(client, active):
     part = read_part(client, active)
     assert save(client, part, '0.123456').status_code == 200
-    assert client.put(f"/parts/{part['id']}/material-usage", json={
+    assert client.for_role("operator").put(f"/parts/{part['id']}/material-usage", json={
         'material_quantity': None, 'material_unit': None}).status_code == 200
     current = read_part(client, active)
     assert current['material_quantity'] is None and current['material_unit'] is None
@@ -175,12 +202,15 @@ def test_clear_usage_returns_material_and_preserves_steps(client, active):
 
 def test_inventory_write_requires_login_and_accepts_operator(client, active):
     part = read_part(client, active)
+    path = f"/parts/{part['id']}/material-usage"
+    payload = {'material_quantity': '1', 'material_unit': 'kg'}
+    assert client.put(path, json=payload).status_code == 403
     client.cookies.clear()
-    assert save(client, part, '1').status_code == 401
+    assert client.put(path, json=payload).status_code == 401
     assert client.post('/register/', json={'username': 'worker', 'password': 'test', 'full_name': 'Operator'}).status_code == 201
     assert client.post('/login/', json={'username': 'worker', 'password': 'test'}).status_code == 200
     assert client.get('/auth/me').json()['role'] == 'operator'
-    assert save(client, part, '1').status_code == 200
+    assert client.put(path, json=payload).status_code == 200
 
 
 def test_commit_failure_rolls_back_stock_ledger_report_and_reservation(client, active, db_engine, monkeypatch):

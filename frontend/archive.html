@@ -165,16 +165,16 @@
             border: 1px solid #e5e7eb; border-radius: 12px;
             margin-bottom: 25px;">
 
-        <h3>Raport AI dla przefiltrowanych zleceń</h3>
+        <h3 id="archiveReportTitle">Raport dla przefiltrowanych zleceń</h3>
 
         <iframe id="archiveReportFrame"
-                title="Podgląd raportu AI"
+                title="Podgląd raportu archiwum"
                 style="width: 100%; height: 650px; border: 1px solid #e5e7eb;">
         </iframe>
 
         <a id="archiveReportDownload"
            class="btn"
-           download="Raport_Archiwum_AI.pdf"
+           download="Raport_Archiwum.pdf"
            style="display: inline-block; margin-top: 15px;">
             Pobierz PDF
         </a>
@@ -206,7 +206,7 @@
 
 </div>
 
-<script src="/frontend/js/api.js?v=manager-planning-1"></script>
+<script src="/frontend/js/api.js?v=report-mode-4"></script>
 <script>
 
     function escapeHtml(value) {
@@ -402,7 +402,7 @@
 
                 <span>
                     👤 Operator:
-                    ${escapeHtml(order.operator || "Brak")}
+                    ${escapeHtml(order.operator_display || order.operator || "Brak")}
                 </span>
 
             </div>
@@ -476,7 +476,7 @@
                                 Operator:
                             </strong>
 
-                            ${escapeHtml(order.operator || "Brak")}
+                            ${escapeHtml(order.operator_display || order.operator || "Brak")}
 
                         </p>
 
@@ -605,7 +605,7 @@
                                 color: #6b7280;
                             ">
 
-                                👤 ${escapeHtml(part.operator || "Brak operatora")}
+                                👤 ${escapeHtml(part.operator_display || part.operator || "Brak operatora")}
 
                             </span>
 
@@ -686,7 +686,7 @@
                                         color: #4b5563;
                                     ">
 
-                                        <span><strong>Operator:</strong> ${escapeHtml(step.operator || "Brak")}</span>
+                                        <span><strong>Operator:</strong> ${escapeHtml(step.operator_display || step.operator || "Brak")}</span>
                                         <span><strong>Data wykonania:</strong> ${escapeHtml(formatDateTime(step.completed_at))}</span>
 
                                     </div>
@@ -845,38 +845,9 @@
 
             loadingBtn.disabled = true;
 
-            const response =
-                await fetch(
-                    `/orders/${orderId}/ai-summary`
-                );
-
-            if (!response.ok) {
-
-                throw new Error();
-            }
-
-            const blob =
-                await response.blob();
-
-            const url =
-                window.URL.createObjectURL(blob);
-
-            const a =
-                document.createElement("a");
-
-            a.href = url;
-
-            a.download =
-                `Raport_AI_${orderId}.pdf`;
-
-            document.body.appendChild(a);
-
-            a.click();
-
-            window.URL.revokeObjectURL(url);
-
-            loadingBtn.innerHTML =
-                "Pobrano raport";
+            const {pdf, usedAi} = await WeldERP.requestPdf(`/orders/${orderId}/ai-summary`);
+            WeldERP.downloadPdf(pdf, `Raport_Zlecenia_${orderId}.pdf`);
+            loadingBtn.textContent = usedAi ? "Pobieranie rozpoczęte" : "Pobieranie raportu bez AI";
 
             setTimeout(() => {
 
@@ -904,7 +875,7 @@
             }, 2000);
 
             alert(
-                "Nie udało się wygenerować raportu AI"
+                error.message || "Nie udało się wygenerować raportu AI"
             );
         }
     }
@@ -941,22 +912,14 @@
         button.textContent = "Generowanie raportu...";
 
         try {
-            const response = await fetch(
+            const {pdf, usedAi} = await WeldERP.requestPdf(
                 `/reports/archive-ai-pdf?${params.toString()}`
             );
 
-            if (!response.ok) {
-                throw new Error(`Błąd HTTP: ${response.status}`);
-            }
+            const newUrl = URL.createObjectURL(pdf);
 
-            const blob = await response.blob();
-
-            if (!blob.type.includes("pdf")) {
-                throw new Error("Serwer nie zwrócił pliku PDF.");
-            }
-
-            const newUrl = URL.createObjectURL(blob);
-
+            document.getElementById("archiveReportTitle").textContent =
+                usedAi ? "Raport AI dla przefiltrowanych zleceń" : "Raport dla przefiltrowanych zleceń bez analizy AI";
             frame.src = newUrl;
             download.href = newUrl;
             preview.style.display = "block";
@@ -974,7 +937,7 @@
 
         } catch (error) {
             console.error(error);
-            alert("Nie udało się wygenerować raportu AI.");
+            alert(error.message || "Nie udało się wygenerować raportu AI.");
         } finally {
             button.innerHTML = originalText;
             button.disabled = false;

@@ -22,7 +22,7 @@
             max-width: 380px;
         }
         h3 { margin: 0 0 24px 0; color: #1e293b; font-size: 22px; text-align: center; }
-        input {
+        input, select {
             width: 100%;
             padding: 12px 14px;
             margin-bottom: 16px;
@@ -31,6 +31,9 @@
             box-sizing: border-box;
             font-size: 14px;
         }
+        label { display: block; margin-bottom: 6px; color: #1e293b; font-size: 14px; }
+        select { margin-bottom: 0; background: white; }
+        .role-help { margin: 8px 0 16px; color: #475569; font-size: 13px; }
         button {
             width: 100%;
             padding: 12px;
@@ -53,25 +56,38 @@
 <body>
     <div class="box">
         <h3>Rejestracja WeldERP</h3>
-        <input type="text" id="username" placeholder="Nowy login">
-        <input type="text" id="full_name" placeholder="Imię i nazwisko">
-        <input type="password" id="password" placeholder="Hasło">
-        <button onclick="register()">Zarejestruj się</button>
+        <form id="registerForm">
+            <input type="text" id="username" name="username" placeholder="Nowy login" autocomplete="username" required>
+            <input type="text" id="full_name" name="full_name" placeholder="Imię i nazwisko" autocomplete="name" required>
+            <input type="password" id="password" name="password" placeholder="Hasło" autocomplete="new-password" required>
+            <label for="registerRole">Rola</label>
+            <select id="registerRole" name="role" aria-describedby="roleHelp">
+                <option value="operator">Operator</option>
+                <option value="quality">Kontrola jakości</option>
+            </select>
+            <p class="role-help" id="roleHelp">Operator realizuje zlecenia. Kontroler jakości ocenia wykonanie. Kierownik zatwierdza wniosek o rolę kontrolera. Pierwsze konto w pustej bazie zostaje kierownikiem.</p>
+            <button type="submit">Zarejestruj się</button>
+        </form>
     </div>
 
     <script src="/frontend/js/api.js?v=manager-planning-1"></script>
 <script>
-        async function register() {
-            const u = document.getElementById('username').value;
-            const fn = document.getElementById('full_name').value;
-            const p = document.getElementById('password').value;
-
+        document.getElementById('registerForm').addEventListener('submit', async event => {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const submit = form.querySelector('button[type="submit"]');
+            if (submit.disabled) return;
+            submit.disabled = true;
             try {
-                await WeldERP.request('/register/', WeldERP.json('POST', {username: u, password: p, full_name: fn}));
-                alert('Zarejestrowano');
+                const payload = Object.fromEntries(new FormData(form));
+                const result = await WeldERP.request('/register/', WeldERP.json('POST', payload));
+                alert(result.message);
                 window.location.href = '/frontend/login.html';
-            } catch (error) { alert(error.message); }
-        }
+            } catch (error) {
+                alert(error.message);
+                submit.disabled = false;
+            }
+        });
     </script>
 </body>
 </html>

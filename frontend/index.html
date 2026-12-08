@@ -78,7 +78,7 @@
 
     function operatorOptionsHtml() {
         return availableOperators.map(op =>
-            `<option value="${escapeHtml(op.name)}">${escapeHtml(op.name)}</option>`
+            `<option value="${escapeHtml(op.username)}">${escapeHtml(op.name)} (${escapeHtml(op.username)})</option>`
         ).join('');
     }
 
@@ -238,7 +238,14 @@
         });
     }
     window.addEventListener('DOMContentLoaded', async () => {
-        try { await MaterialPlan.initialize(); } catch { window.location.href = '/'; return; }
+        try {
+            const user = await WeldERP.getUser();
+            if (user.role !== 'manager') {
+                window.location.replace('/kanban.html');
+                return;
+            }
+            await MaterialPlan.initialize();
+        } catch { window.location.href = '/'; return; }
         document.getElementById('date_received').value = WeldERP.localDate();
         addPartBlock();
         try { await loadOperatorsToDropdowns(); } catch (error) { alert('Nie udało się pobrać operatorów: ' + error.message); }

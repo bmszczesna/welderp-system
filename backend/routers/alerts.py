@@ -4,10 +4,10 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend import alerts as alert_service, database, models
+from backend import alerts as alert_service, auth, database, models
 from backend.schemas import AlertsListResponse
 
-router = APIRouter(prefix="/api/alerts", tags=["Alerts"])
+router = APIRouter(prefix="/api/alerts", tags=["Alerts"], dependencies=[Depends(auth.require_user)])
 
 
 @router.get("", response_model=AlertsListResponse)

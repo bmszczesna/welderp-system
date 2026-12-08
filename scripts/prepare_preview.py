@@ -73,10 +73,11 @@ def main():
     if backup is None:
         backup = backup_database()
     run(COMPOSE+['exec','-T','backend','python','-m','backend.seed_demo','--backup-file',
-        '/app/backups/'+backup.name,'--with-warehouse'])
+        '/app/backups/'+backup.name,'--with-warehouse','--without-legacy-account'])
     print('Ready: http://127.0.0.1:8016/')
     print('Manager demo: kierownik_demo / KierownikDemo123!')
     print('Operator demo: operator_demo / OperatorDemo123!')
+    print('Kontrola jakości demo: kontrola_demo / KontrolaDemo123!')
 
 
 if __name__ == '__main__':
